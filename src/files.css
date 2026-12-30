@@ -245,6 +245,7 @@
 }
 .files {
   position: relative;
+  overflow-y: auto;
 }
 .upload-actions {
   display: grid;
@@ -293,6 +294,18 @@
 .transfer progress::-webkit-progress-value {
   background: var(--accent);
   border-radius: 6px;
+}
+.transfer .transfer-actions {
+  margin: 10px 0 0;
+}
+.transfer-actions button {
+  flex: 1;
+  padding: 6px;
+  font-size: 12px;
+  gap: 5px;
+}
+.transfer-actions button:last-child svg {
+  color: inherit;
 }
 .transfer-name {
   flex: 1;

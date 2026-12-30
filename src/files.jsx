@@ -6,6 +6,8 @@ import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { confirm } from '@tauri-apps/plugin-dialog'
 import {
   ArrowUp,
+  Pause,
+  Play,
   RefreshCw,
   Folder,
   FolderOpen,
@@ -142,33 +144,89 @@ function NameDialog({ item, dir, close, save }) {
 }
 
 const locations = new Map()
-function TransferBar({ job }) {
+let nextTransfer = 0
+function TransferBar({ job, request }) {
+  const [paused, pause] = useState(false)
+  const [pending, setPending] = useState('')
+  const [error, fail] = useState('')
+  async function act(action) {
+    if (pending) return
+    setPending(action)
+    fail('')
+    try {
+      await request('transfer_action', { transferId: job.transferId, action })
+      if (action === 'cancel') return
+      pause(action === 'pause')
+    } catch (e) {
+      fail(String(e))
+    }
+    setPending('')
+  }
   const value = percentage(job)
   const Icon = job.upload ? Upload : Download
+  const label =
+    pending === 'cancel'
+      ? 'Cancelando…'
+      : paused
+        ? 'En pausa'
+        : !job.count
+          ? job.upload
+            ? 'Preparando subida…'
+            : 'Preparando descarga…'
+          : job.upload
+            ? 'Subiendo'
+            : 'Descargando'
   return (
-    <section className="transfer" role="status">
+    <section className="transfer" role="group" aria-label="Transferencia SFTP">
       <div>
         <Icon />
-        <strong>{job.upload ? 'Subiendo' : 'Descargando'}</strong>
+        <strong role="status">{label}</strong>
         <span className="grow" />
-        <b>{value} %</b>
+        {job.count > 0 && <b>{value} %</b>}
       </div>
       <progress
         aria-label={job.upload ? 'Progreso de subida' : 'Progreso de descarga'}
         max={100}
-        value={value}
+        value={job.count || paused ? value : undefined}
       />
-      <div>
-        <span className="transfer-name" title={job.name}>
-          {job.name.split('/').pop() || 'Preparando…'}
-        </span>
-        <small>
-          {job.completed} de {job.count}
-        </small>
-      </div>
-      <small>
-        {size(job.bytes)} de {size(job.total)}
-      </small>
+      {job.count > 0 && (
+        <>
+          <div>
+            <span className="transfer-name" title={job.name}>
+              {job.name.split('/').pop() || 'Preparando…'}
+            </span>
+            <small>
+              {job.completed} de {job.count}
+            </small>
+          </div>
+          <small>
+            {size(job.bytes)} de {size(job.total)}
+          </small>
+        </>
+      )}
+      {value < 100 && (
+        <div className="transfer-actions">
+          <button
+            className="border"
+            disabled={!!pending}
+            onClick={() => act(paused ? 'resume' : 'pause')}
+          >
+            {paused ? <Play /> : <Pause />} {paused ? 'Reanudar' : 'Pausar'}
+          </button>
+          <button
+            className="border"
+            disabled={!!pending}
+            onClick={() => act('cancel')}
+          >
+            <X /> Cancelar
+          </button>
+        </div>
+      )}
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
     </section>
   )
 }
@@ -273,37 +331,44 @@ export function Files({ id, panel, shown, close, notify }) {
   }
   const report = async (result, verb, reload) => {
     if (disposed.current) return
-    if (result.done)
+    if (result.cancelled) notify('Transferencia cancelada')
+    else if (result.done)
       notify(
         verb +
           ' · ' +
           result.done +
           (result.done === 1 ? ' elemento' : ' elementos'),
       )
-    if (reload && (result.done || result.errors.length)) await read(data.path)
+    if (reload && (result.cancelled || result.done || result.errors.length))
+      await read(data.path)
     if (result.errors.length) fail(result.errors.join('\n'))
   }
   const transfer = (upload, params) =>
     run(upload ? 'Preparando subida…' : 'Preparando descarga…', async () => {
+      const transferId = String(++nextTransfer)
       const progress = new Channel()
       let active = true
       progress.onmessage = (value) => {
-        if (active && !disposed.current) updateJob({ ...value, upload })
+        if (active && !disposed.current)
+          updateJob({ ...value, upload, transferId })
       }
+      let result
       try {
-        const result = await request(upload ? 'upload' : 'download', {
+        result = await request(upload ? 'upload' : 'download', {
           dir: data.path,
+          transferId,
           progress,
           ...params,
         })
-        await report(
-          result,
-          upload ? 'Subida completada' : 'Descarga completada',
-          upload,
-        )
       } finally {
         active = false
+        updateJob(null)
       }
+      await report(
+        result,
+        upload ? 'Subida completada' : 'Descarga completada',
+        upload,
+      )
     })
   const upload = (paths = [], folders = false) =>
     transfer(true, { paths, folders })
@@ -745,7 +810,7 @@ export function Files({ id, panel, shown, close, notify }) {
         </div>
       )}
       {job ? (
-        <TransferBar job={job} />
+        <TransferBar key={job.transferId} job={job} request={request} />
       ) : (
         busy && (
           <div className="file-busy" role="status">
@@ -766,25 +831,29 @@ export function Files({ id, panel, shown, close, notify }) {
         />
         Mostrar ocultos
       </label>
-      <div className="upload-actions">
-        <button
-          className="border"
-          disabled={!!busy || !data.path.startsWith('/')}
-          onClick={() => upload()}
-        >
-          <Upload />
-          Subir archivos
-        </button>
-        <button
-          className="border"
-          disabled={!!busy || !data.path.startsWith('/')}
-          onClick={() => upload([], true)}
-        >
-          <FolderUp />
-          Subir carpeta
-        </button>
-      </div>
-      <small>Arrastra archivos o carpetas desde Finder.</small>
+      {!job && (
+        <>
+          <div className="upload-actions">
+            <button
+              className="border"
+              disabled={!!busy || !data.path.startsWith('/')}
+              onClick={() => upload()}
+            >
+              <Upload />
+              Subir archivos
+            </button>
+            <button
+              className="border"
+              disabled={!!busy || !data.path.startsWith('/')}
+              onClick={() => upload([], true)}
+            >
+              <FolderUp />
+              Subir carpeta
+            </button>
+          </div>
+          <small>Arrastra archivos o carpetas desde Finder.</small>
+        </>
+      )}
       {drag && (
         <div className="drop-target">
           <FolderUp />
