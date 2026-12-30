@@ -119,17 +119,22 @@ pub async fn upload(
 ) -> Res<Report> {
     let browser = browser(&state, id, &view)?;
     let paths = if paths.is_empty() {
-        let picker = app.dialog().file().set_title("Subir por SFTP");
-        let selected = if folders {
-            picker.blocking_pick_folders()
-        } else {
-            picker.blocking_pick_files()
-        };
-        selected
-            .unwrap_or_default()
-            .into_iter()
-            .map(|p| p.into_path().map_err(err))
-            .collect::<Res<Vec<_>>>()?
+        let picker_app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let picker = picker_app.dialog().file().set_title("Subir por SFTP");
+            let selected = if folders {
+                picker.blocking_pick_folders()
+            } else {
+                picker.blocking_pick_files()
+            };
+            selected
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| p.into_path().map_err(err))
+                .collect::<Res<Vec<_>>>()
+        })
+        .await
+        .map_err(err)??
     } else {
         paths.into_iter().map(PathBuf::from).collect()
     };
@@ -137,8 +142,20 @@ pub async fn upload(
         return Ok(Report::default());
     }
     let ticket = browser.transfers.start(transfer_id)?;
+    browser.check()?;
     let control = ticket.control.clone();
-    progress.send(Default::default()).map_err(err)?;
+    let name = paths[0]
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    progress
+        .send(transfer::Update {
+            name,
+            ..Default::default()
+        })
+        .map_err(err)?;
+    let _sources = transfer::local_paths(&paths, false)?;
     let scan = browser.clone();
     let parent = dir.clone();
     let plan = tauri::async_runtime::spawn_blocking(move || {
@@ -160,7 +177,11 @@ pub async fn upload(
         });
     }
     let plan = plan?;
-    let edits = app.state::<editing::Edits>();
+    let _destinations = browser
+        .transfers
+        .paths
+        .reserve(plan.roots.iter().map(PathBuf::from).collect(), true)?;
+    let edits = app.state::<editing::Edits>().inner().clone();
     for root in &plan.roots {
         if edits.active(id, root) {
             return Err(format!(
@@ -169,9 +190,27 @@ pub async fn upload(
         }
     }
     browser.check()?;
-    if !confirm(&app, "Subir por SFTP", plan.message(&dir), "Subir") {
+    let message = plan.message(&dir);
+    if !tauri::async_runtime::spawn_blocking(move || {
+        confirm(&app, "Subir por SFTP", message, "Subir")
+    })
+    .await
+    .map_err(err)?
+    {
         return Ok(Report::default());
     }
+    let Some(_slot) = ticket.acquire(&progress, &plan.roots[0]).await? else {
+        return Ok(Report {
+            cancelled: true,
+            ..Default::default()
+        });
+    };
+    progress
+        .send(transfer::Update {
+            name: plan.roots[0].clone(),
+            ..Default::default()
+        })
+        .map_err(err)?;
     let remote = browser.connect().await?.controlled(&ticket);
     Ok(plan.send(&remote, Some(progress), &edits, id).await)
 }
@@ -185,10 +224,14 @@ pub async fn name_item(
     item: Option<Entry>,
     name: String,
 ) -> Res<()> {
+    let browser = browser(&state, id, &view)?;
+    let mut paths = vec![PathBuf::from(join(&dir, &name)?)];
     if let Some(source) = &item {
+        paths.push(PathBuf::from(join(&dir, &source.name)?));
         ensure_idle(&edits, id, &dir, source)?;
     }
-    browser(&state, id, &view)?
+    let _change = browser.transfers.paths.reserve(paths, true)?;
+    browser
         .connect()
         .await?
         .name_item(&dir, item.as_ref(), &name)
@@ -414,25 +457,55 @@ pub async fn download(
         }
     }
     let single = items.len() == 1 && !items[0].dir;
-    let selected = if single {
-        app.dialog()
-            .file()
-            .set_file_name(&items[0].name)
-            .blocking_save_file()
-    } else {
-        app.dialog()
-            .file()
-            .set_title("Elegir carpeta de descarga")
-            .blocking_pick_folder()
-    };
+    let name = items[0].name.clone();
+    let selected = tauri::async_runtime::spawn_blocking(move || {
+        if single {
+            app.dialog().file().set_file_name(name).blocking_save_file()
+        } else {
+            app.dialog()
+                .file()
+                .set_title("Elegir carpeta de descarga")
+                .blocking_pick_folder()
+        }
+    })
+    .await
+    .map_err(err)?;
     let Some(file) = selected else {
         return Ok(Report::default());
     };
     let dest = file.into_path().map_err(err)?;
     let ticket = browser.transfers.start(transfer_id)?;
-    progress.send(Default::default()).map_err(err)?;
+    browser.check()?;
+    let sources = remote_paths(&dir, &items)?;
+    let name = sources[0].to_string_lossy().into_owned();
+    let _sources = browser.transfers.paths.reserve(sources, false)?;
+    let targets = if single {
+        vec![dest.clone()]
+    } else {
+        items.iter().map(|item| dest.join(&item.name)).collect()
+    };
+    let _targets = transfer::local_paths(&targets, true)?;
+    let Some(_slot) = ticket.acquire(&progress, &name).await? else {
+        return Ok(Report {
+            cancelled: true,
+            ..Default::default()
+        });
+    };
+    progress
+        .send(transfer::Update {
+            name,
+            ..Default::default()
+        })
+        .map_err(err)?;
     let remote = browser.connect().await?.controlled(&ticket);
     Ok(download_batch(&remote, &dir, &items, &dest, single, Some(progress)).await)
+}
+
+fn remote_paths(dir: &str, items: &[Entry]) -> Res<Vec<PathBuf>> {
+    items
+        .iter()
+        .map(|f| join(dir, &f.name).map(PathBuf::from))
+        .collect()
 }
 
 async fn delete_snapshot(remote: &Remote, nodes: &[Node]) -> Res<()> {
@@ -461,7 +534,12 @@ pub async fn delete_files(
     if items.is_empty() {
         return Ok(report);
     }
-    let remote = browser(&state, id, &view)?.connect().await?;
+    let browser = browser(&state, id, &view)?;
+    let _change = browser
+        .transfers
+        .paths
+        .reserve(remote_paths(&dir, &items)?, true)?;
+    let remote = browser.connect().await?;
     let mut plans = Vec::new();
     for item in &items {
         ensure_idle(&edits, id, &dir, item)?;

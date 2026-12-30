@@ -45,38 +45,91 @@ impl Control {
     }
 }
 
-#[derive(Clone, Default)]
-pub struct Transfers(Arc<Mutex<Option<(String, Control)>>>);
+// All jobs in one explorer share an SSH master, never an SFTP channel.
+// Leave channels available for listing directories and syncing editor saves.
+const PARALLEL: usize = 4;
+#[derive(Clone)]
+pub struct Transfers {
+    jobs: Arc<Mutex<HashMap<String, Control>>>,
+    slots: Arc<tokio::sync::Semaphore>,
+    pub paths: Paths,
+}
+impl Default for Transfers {
+    fn default() -> Self {
+        Self {
+            jobs: Default::default(),
+            slots: Arc::new(tokio::sync::Semaphore::new(PARALLEL)),
+            paths: Default::default(),
+        }
+    }
+}
 
 pub struct Ticket {
     owner: Transfers,
+    key: String,
     pub control: Control,
 }
 impl Drop for Ticket {
     fn drop(&mut self) {
-        self.owner.0.lock().unwrap().take();
+        self.owner.jobs.lock().unwrap().remove(&self.key);
+    }
+}
+impl Ticket {
+    pub async fn acquire(
+        &self,
+        tx: &Channel<Update>,
+        name: &str,
+    ) -> Res<Option<tokio::sync::SemaphorePermit<'_>>> {
+        let mut changes = self.control.0.subscribe();
+        let mut queued = false;
+        loop {
+            let mode = *changes.borrow_and_update();
+            match mode {
+                Mode::Cancelled => return Ok(None),
+                Mode::Paused => {
+                    changes.changed().await.map_err(err)?;
+                    continue;
+                }
+                Mode::Running => {}
+            }
+            if let Ok(permit) = self.owner.slots.try_acquire() {
+                return Ok(Some(permit));
+            }
+            if !queued {
+                tx.send(Update {
+                    name: name.into(),
+                    queued: true,
+                    ..Default::default()
+                })
+                .map_err(err)?;
+                queued = true;
+            }
+            tokio::select! {
+                biased;
+                result = changes.changed() => result.map_err(err)?,
+                permit = self.owner.slots.acquire() => return Ok(Some(permit.map_err(err)?)),
+            }
+        }
     }
 }
 
 impl Transfers {
     pub fn start(&self, key: String) -> Res<Ticket> {
-        let mut slot = self.0.lock().map_err(err)?;
-        if slot.is_some() {
-            return Err("Ya hay una transferencia en curso.".into());
+        let mut jobs = self.jobs.lock().map_err(err)?;
+        if jobs.contains_key(&key) {
+            return Err("Identificador de transferencia repetido.".into());
         }
         let control = Control(watch::channel(Mode::Running).0);
-        *slot = Some((key, control.clone()));
+        jobs.insert(key.clone(), control.clone());
         Ok(Ticket {
             owner: self.clone(),
+            key,
             control,
         })
     }
     pub fn action(&self, key: &str, action: &str) -> Res<()> {
-        let slot = self.0.lock().map_err(err)?;
-        let (_, control) = slot
-            .as_ref()
-            .filter(|(k, _)| k == key)
-            .ok_or("La transferencia ya terminó.")?;
+        let jobs = self.jobs.lock().map_err(err)?;
+        let control = jobs.get(key).ok_or("La transferencia ya terminó.")?;
         let mode = match action {
             "pause" => Mode::Paused,
             "resume" => Mode::Running,
@@ -90,14 +143,76 @@ impl Transfers {
         Ok(())
     }
     pub fn cancel(&self) {
-        if let Some((_, control)) = self.0.lock().unwrap().as_ref() {
+        for control in self.jobs.lock().unwrap().values() {
             control.0.send_replace(Mode::Cancelled);
         }
     }
 }
 
+// Readers can share a source. Writers exclude the same path, its ancestors
+// and its descendants. Never hold the registry mutex over an await.
+#[derive(Default, Clone)]
+pub struct Paths(Arc<Mutex<HashMap<Uuid, Claim>>>);
+struct Claim {
+    roots: Vec<PathBuf>,
+    write: bool,
+}
+pub struct Reservation {
+    owner: Paths,
+    id: Uuid,
+}
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.owner.0.lock().unwrap().remove(&self.id);
+    }
+}
+impl Paths {
+    pub fn reserve(&self, roots: Vec<PathBuf>, write: bool) -> Res<Reservation> {
+        let mut claims = self.0.lock().map_err(err)?;
+        for root in &roots {
+            if claims.values().any(|claim| {
+                (write || claim.write)
+                    && claim
+                        .roots
+                        .iter()
+                        .any(|p| p.starts_with(root) || root.starts_with(p))
+            }) {
+                return Err(format!(
+                    "«{}» está en uso por otra operación. Espera a que termine.",
+                    root.display()
+                ));
+            }
+        }
+        let id = Uuid::new_v4();
+        claims.insert(id, Claim { roots, write });
+        Ok(Reservation {
+            owner: self.clone(),
+            id,
+        })
+    }
+}
+
+// The Mac's destination directory may be shared by several SSH tabs.
+pub fn local_paths(paths: &[PathBuf], write: bool) -> Res<Reservation> {
+    static LOCAL: std::sync::LazyLock<Paths> = std::sync::LazyLock::new(Paths::default);
+    let roots = paths
+        .iter()
+        .map(|p| {
+            let parent = p
+                .parent()
+                .ok_or("Ruta local no válida.")?
+                .canonicalize()
+                .map_err(err)?;
+            let path = parent.join(p.file_name().ok_or("Nombre local no válido.")?);
+            Ok(PathBuf::from(path.to_string_lossy().to_lowercase()))
+        })
+        .collect::<Res<_>>()?;
+    LOCAL.reserve(roots, write)
+}
+
 #[derive(Clone, Default, Serialize, Debug)]
 pub struct Update {
+    pub queued: bool,
     pub name: String,
     pub bytes: u64,
     pub total: u64,
@@ -467,10 +582,9 @@ mod tests {
                     .to_string_lossy()
                     .ends_with(".part")));
                 assert!(!other
-                    .scan(&dir)
+                    .children(&dir)
                     .await
                     .unwrap()
-                    .entries
                     .iter()
                     .any(|f| f.name.ends_with(".part")));
             }
@@ -505,5 +619,146 @@ mod tests {
             .await
             .unwrap()
             .is_err());
+    }
+
+    #[test]
+    fn reserve_paths_without_blocking_neighbours() {
+        let paths = Paths::default();
+        let reader = paths.reserve(vec!["/docs/a".into()], false).unwrap();
+        let other = paths.reserve(vec!["/docs".into()], false).unwrap();
+        assert!(paths.reserve(vec!["/docs/a".into()], true).is_err());
+        drop(other);
+        assert!(paths.reserve(vec!["/docs".into()], true).is_err());
+        assert!(paths.reserve(vec!["/docs/ab".into()], true).is_ok());
+        drop(reader);
+        let writer = paths.reserve(vec!["/docs".into()], true).unwrap();
+        assert!(paths.reserve(vec!["/docs/a".into()], false).is_err());
+        drop(writer);
+        assert!(paths.reserve(vec!["/docs/a".into()], true).is_ok());
+    }
+
+    #[tokio::test]
+    async fn queue_is_cancellable_and_close_wakes_everyone() {
+        use tokio::time::timeout;
+        let jobs = Transfers::default();
+        let tx = Channel::new(|_| Ok(()));
+        let tickets: Vec<_> = (0..PARALLEL)
+            .map(|i| jobs.start(i.to_string()).unwrap())
+            .collect();
+        let mut slots = vec![];
+        for ticket in &tickets {
+            slots.push(ticket.acquire(&tx, "file").await.unwrap().unwrap());
+        }
+        assert!(jobs.start("0".into()).is_err());
+        let next = jobs.start("next".into()).unwrap();
+        let last = jobs.start("last".into()).unwrap();
+        let wait = next.acquire(&tx, "next");
+        let cancelled = last.acquire(&tx, "last");
+        tokio::pin!(wait, cancelled);
+        let short = Duration::from_millis(25);
+        assert!(timeout(short, &mut wait).await.is_err());
+        assert!(timeout(short, &mut cancelled).await.is_err());
+        jobs.action("last", "cancel").unwrap();
+        assert!(timeout(short, cancelled).await.unwrap().unwrap().is_none());
+        jobs.action("next", "pause").unwrap();
+        slots.pop();
+        assert!(timeout(short, &mut wait).await.is_err());
+        jobs.action("next", "resume").unwrap();
+        let _promoted = timeout(short, wait).await.unwrap().unwrap().unwrap();
+        jobs.action("0", "pause").unwrap();
+        jobs.cancel();
+        for ticket in tickets.iter().chain([&next, &last]) {
+            assert!(ticket.control.checkpoint().await.is_err());
+        }
+    }
+
+    async fn parallel_transfers(socket: &str) {
+        let tmp = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&tmp).unwrap();
+        let tmp = tmp.canonicalize().unwrap();
+        let view = Browser::new("parallel".into(), socket.into());
+        let setup = view.connect().await.unwrap();
+        let root = if socket == "local-fixture" {
+            tmp.to_str().unwrap().to_owned()
+        } else {
+            setup.scan(".").await.unwrap().path
+        };
+        let folder = Uuid::new_v4().to_string();
+        setup.name_item(&root, None, &folder).await.unwrap();
+        let dir = join(&root, &folder).unwrap();
+        let source = tmp.join("source");
+        let dest = tmp.join("download");
+        let data = vec![176u8; 1_337_127];
+        fs::write(&source, &data).unwrap();
+        let origin = join(&dir, "original").unwrap();
+        setup.upload(&source, &origin, None).await.unwrap();
+        drop(setup);
+        let first = view.transfers.start("cancel".into()).unwrap();
+        let second = view.transfers.start("send".into()).unwrap();
+        let third = view.transfers.start("receive".into()).unwrap();
+        let a = view.connect().await.unwrap().controlled(&first);
+        let b = view.connect().await.unwrap().controlled(&second);
+        let c = view.connect().await.unwrap().controlled(&third);
+        let target = join(&dir, "unfinished").unwrap();
+        let complete = join(&dir, "complete").unwrap();
+        let jobs = view.transfers.clone();
+        let signal = Arc::new(tokio::sync::Notify::new());
+        let ready = signal.clone();
+        let tx = Channel::new(move |v| {
+            if let tauri::ipc::InvokeResponseBody::Json(json) = v {
+                let update: serde_json::Value = serde_json::from_str(&json).unwrap();
+                if update["bytes"].as_u64().unwrap() > 0 {
+                    jobs.action("cancel", "pause").unwrap();
+                    ready.notify_one();
+                }
+            }
+            Ok(())
+        });
+        a.progress.start(Some(tx), data.len() as u64, 1);
+        a.progress.0.lock().unwrap().last = None;
+        let run = async {
+            let paused = a.upload(&source, &target, None);
+            tokio::pin!(paused);
+            tokio::select! {
+                _ = signal.notified()=>{},
+                result = &mut paused=>panic!("Subida sin pausa: {result:?}"),
+            }
+            let before = a.progress.current().bytes;
+            assert!(before > 0 && before < data.len() as u64);
+            let browse = async {
+                let other = view.connect().await.unwrap();
+                let list = other.scan(&dir).await.unwrap();
+                assert!(list.entries.iter().any(|e| e.name == "original"));
+                assert!(!list.entries.iter().any(|e| e.name.ends_with(".part")));
+                other.scan(&root).await.unwrap();
+            };
+            let (up, down, ()) = tokio::join!(
+                b.upload(&source, &complete, None),
+                c.download(&origin, &dest, false),
+                browse
+            );
+            assert_eq!(up.unwrap(), down.unwrap());
+            assert_eq!(fs::read(&dest).unwrap(), data);
+            assert_eq!(b.progress.current().bytes, data.len() as u64);
+            assert_eq!(c.progress.current().bytes, data.len() as u64);
+            assert_eq!(a.progress.current().bytes, before);
+            view.transfers.action("cancel", "cancel").unwrap();
+            assert!(paused.await.is_err());
+            assert_eq!(b.children(&dir).await.unwrap().len(), 2);
+        };
+        tokio::time::timeout(Duration::from_secs(12), run)
+            .await
+            .unwrap();
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[tokio::test]
+    async fn browse_and_transfer_in_parallel() {
+        parallel_transfers("local-fixture").await;
+    }
+    #[tokio::test]
+    #[ignore = "Usa el servidor SSH de tests/sftp_local.py"]
+    async fn local_ssh_channel_parallel() {
+        parallel_transfers(&std::env::var("PUERTO_SFTP_FIXTURE").unwrap()).await;
     }
 }

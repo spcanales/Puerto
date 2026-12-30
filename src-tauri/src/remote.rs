@@ -73,6 +73,7 @@ pub struct Browser {
     socket: String,
     cancelled: Arc<std::sync::atomic::AtomicBool>,
     children: Arc<Mutex<HashMap<u32, Child>>>,
+    staging_prefix: String,
 }
 impl Browser {
     pub fn new(token: String, socket: String) -> Self {
@@ -82,6 +83,7 @@ impl Browser {
             transfers: Default::default(),
             cancelled: Default::default(),
             children: Default::default(),
+            staging_prefix: format!(".puerto-{}-", Uuid::new_v4()),
         }
     }
     pub fn check(&self) -> Res<()> {
@@ -283,7 +285,14 @@ impl Remote {
     }
     pub async fn scan(&self, path: &str) -> Res<Listing> {
         let root = self.canonical(path).await?;
-        self.list_dir(root, false).await
+        let mut listing = self.list_dir(root, false).await?;
+        // An upload can finish between READDIR and rendering the listing.
+        // Only hide staging files belonging to this particular explorer.
+        let prefix = &self.process.view.staging_prefix;
+        listing
+            .entries
+            .retain(|entry| !(entry.name.starts_with(prefix) && entry.name.ends_with(".part")));
+        Ok(listing)
     }
     pub async fn children(&self, path: &str) -> Res<Vec<Entry>> {
         self.check_dir(path).await?;
@@ -561,7 +570,11 @@ impl Remote {
             );
         }
         let (folder, _) = remote.rsplit_once('/').ok_or("Ruta inválida.")?;
-        let tmp = format!("{folder}/.puerto-{}.part", Uuid::new_v4());
+        let tmp = format!(
+            "{folder}/{}{}.part",
+            self.process.view.staging_prefix,
+            Uuid::new_v4()
+        );
         let mut attrs = Attr::empty();
         attrs.permissions = Some(0o600);
         let h = self

@@ -142,6 +142,10 @@ pub async fn edit_file(
         launch(&e.local, Some(&editor))?;
         return Ok(true);
     }
+    let _opening = browser
+        .transfers
+        .paths
+        .reserve(vec![PathBuf::from(&path)], true)?;
     let remote = browser.connect().await?;
     if !remote.can_replace() {
         return Err(
