@@ -278,7 +278,7 @@
   font-size: 11px;
 }
 .transfer-list {
-  max-height: min(32vh, 320px);
+  max-height: min(34vh, 340px);
   overscroll-behavior: contain;
 }
 .transfer-list[hidden] {
@@ -348,6 +348,24 @@
 .transfer-info [role='status'] {
   color: var(--meter);
 }
+.transfer-metrics,
+.transfer-metrics span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.transfer-metrics {
+  justify-content: space-between;
+  font-size: 11px;
+  color: #dce5f2;
+  margin: 5px 0 3px;
+  flex-wrap: wrap;
+}
+.transfer-metrics svg {
+  width: 13px;
+  height: 13px;
+  color: var(--soft);
+}
 .transfer-name {
   flex: 1;
 }
@@ -371,7 +389,7 @@
 }
 @media (max-height: 590px) {
   .transfer-list {
-    max-height: 100px;
+    max-height: 113px;
   }
   .files .toggle {
     margin-block: 5px;

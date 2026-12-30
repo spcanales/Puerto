@@ -2,6 +2,9 @@ import React, { useState, useRef, useEffect, useSyncExternalStore } from 'react'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import {
   percentage,
+  measuring,
+  size,
+  formatRemaining,
   insidePanel,
   createTransfer,
   affectsDirectory,
@@ -14,6 +17,8 @@ import {
   ChevronDown,
   ChevronRight,
   Pause,
+  Gauge,
+  Clock3,
   Play,
   RefreshCw,
   Folder,
@@ -41,14 +46,6 @@ import {
 import { Icon } from './panels'
 import { selectFiles, visibleItems, hasActiveEdit } from './selection'
 
-const size = (n) =>
-  n < 1024
-    ? n + ' B'
-    : n < 1048576
-      ? (n / 1024).toFixed(1) + ' KB'
-      : n < 1073741824
-        ? (n / 1048576).toFixed(1) + ' MB'
-        : (n / 1073741824).toFixed(2) + ' GB'
 const status = {
   watching: 'Se subirá al guardar',
   saved: 'Guardado en el servidor',
@@ -154,7 +151,13 @@ const locations = new Map()
 let nextTransfer = 0
 function TransferBar({ job, request, dismiss }) {
   const info = useSyncExternalStore(job.subscribe, job.snapshot)
-  const [paused, pause] = useState(false)
+  const { paused, rate, remaining } = info
+  const running = measuring(info)
+  useEffect(() => {
+    if (!running) return
+    const timer = setInterval(job.tick, 500)
+    return () => clearInterval(timer)
+  }, [job, running])
   const [pending, setPending] = useState('')
   const [error, fail] = useState('')
   async function act(action) {
@@ -164,7 +167,7 @@ function TransferBar({ job, request, dismiss }) {
     try {
       await request('transfer_action', { transferId: job.transferId, action })
       if (action === 'cancel') return
-      pause(action === 'pause')
+      job.update({ paused: action === 'pause' })
     } catch (e) {
       fail(String(e))
     }
@@ -251,6 +254,24 @@ function TransferBar({ job, request, dismiss }) {
           </span>
         )}
       </div>
+      {info.total > 0 &&
+        info.count > 0 &&
+        value < 100 &&
+        !info.failure &&
+        pending !== 'cancel' && (
+          <div className="transfer-metrics">
+            <span title="Velocidad de transferencia">
+              <Gauge aria-hidden="true" />
+              {rate == null ? '—' : size(Math.round(rate)) + '/s'}
+            </span>
+            <span title="Tiempo restante estimado">
+              <Clock3 aria-hidden="true" />
+              {running && rate == null
+                ? 'Calculando…'
+                : 'Restante ' + formatRemaining(remaining)}
+            </span>
+          </div>
+        )}
       <small className="transfer-path" title={path}>
         {job.dir}
       </small>
