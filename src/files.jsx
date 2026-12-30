@@ -24,9 +24,11 @@ import {
   FileText,
   RotateCw,
   FolderSearch,
+  FolderPlus,
+  TextCursorInput,
 } from 'lucide-react'
 import { Icon } from './panels'
-import { selectFiles, visibleFiles } from './selection'
+import { selectFiles, visibleItems, hasActiveEdit } from './selection'
 
 const size = (n) =>
   n < 1024
@@ -43,6 +45,100 @@ const status = {
   error: 'Sincronización pausada',
   retry: 'Reintentando…',
 }
+function NameDialog({ item, dir, close, save }) {
+  const ref = useRef(),
+    input = useRef()
+  const [name, change] = useState(item?.name ?? '')
+  const [busy, wait] = useState(false),
+    [error, fail] = useState('')
+  const title = item
+    ? item.dir
+      ? 'Renombrar carpeta'
+      : 'Renombrar archivo'
+    : 'Nueva carpeta'
+  useEffect(() => {
+    const dialog = ref.current
+    dialog.showModal()
+    const dot = item && !item.dir ? item.name.lastIndexOf('.') : -1
+    input.current.focus()
+    input.current.setSelectionRange(
+      0,
+      dot > 0 ? dot : input.current.value.length,
+    )
+    return () => dialog.close()
+  }, [])
+  async function submit(e) {
+    e.preventDefault()
+    if (busy || !name.trim() || item?.name === name) return
+    if (name === '.' || name === '..' || name.includes('/'))
+      return fail('Usa un solo nombre sin barras.')
+    wait(true)
+    try {
+      await save(name)
+    } catch (e) {
+      fail(String(e))
+      wait(false)
+    }
+  }
+  return (
+    <dialog
+      ref={ref}
+      className="modal file-name"
+      aria-label={title}
+      onCancel={(e) => {
+        e.preventDefault()
+        if (!busy) close()
+      }}
+    >
+      <form onSubmit={submit}>
+        <header>
+          <h2>{title}</h2>
+          <Icon title="Cerrar" onClick={close} disabled={busy}>
+            <X />
+          </Icon>
+        </header>
+        <p title={dir}>
+          <FolderOpen />
+          {dir}
+        </p>
+        <label>
+          {item ? 'Nuevo nombre' : 'Nombre de la carpeta'}
+          <input
+            ref={input}
+            type="text"
+            autoComplete="off"
+            spellCheck={false}
+            value={name}
+            onChange={(e) => {
+              change(e.target.value)
+              fail('')
+            }}
+            disabled={busy}
+          />
+        </label>
+        {error && (
+          <p role="alert" className="error">
+            {error}
+          </p>
+        )}
+        <footer>
+          <span className="grow" />
+          <button type="button" onClick={close} disabled={busy}>
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            className="primary"
+            disabled={busy || !name.trim() || name === item?.name}
+          >
+            {busy ? 'Guardando…' : item ? 'Renombrar' : 'Crear carpeta'}
+          </button>
+        </footer>
+      </form>
+    </dialog>
+  )
+}
+
 const locations = new Map()
 export function Files({ id, close, notify }) {
   const [data, set] = useState({ path: locations.get(id) || '.', entries: [] })
@@ -53,6 +149,7 @@ export function Files({ id, close, notify }) {
   const [selection, select] = useState(new Set()),
     [menu, showMenu] = useState(null),
     [edits, track] = useState([])
+  const [naming, showName] = useState(null)
   const box = useRef(),
     anchor = useRef(null),
     mark = useRef(),
@@ -60,13 +157,13 @@ export function Files({ id, close, notify }) {
     pending = useRef(false),
     latest = useRef(data.path)
   const entries = data.entries.filter((f) => hidden || !f.name.startsWith('.'))
-  const files = visibleFiles(entries, hidden),
+  const files = visibleItems(data.entries, hidden),
     names = files.map((f) => f.name)
   const chosen = files.filter((f) => selection.has(f.name)),
     count = chosen.length
   const all = !!count && count === files.length
   const join = (name) => data.path.replace(/\/$/, '') + '/' + name
-  const active = (f) => edits.some((e) => e.path === join(f.name))
+  const active = (f) => hasActiveEdit(edits, join(f.name))
   const clear = () => {
     select(new Set())
     anchor.current = null
@@ -102,13 +199,35 @@ export function Files({ id, close, notify }) {
     if (reset) clear()
   }
   const open = (path) => run('Leyendo carpeta…', () => read(path))
+  function nameDialog(item = null) {
+    showMenu(null)
+    fail('')
+    showName({ item })
+  }
+  async function saveName(name) {
+    const { item } = naming
+    await invoke('name_item', { id, dir: data.path, item, name })
+    showName(null)
+    if (name.startsWith('.')) toggle(true)
+    notify(item ? 'Nombre actualizado' : 'Carpeta creada')
+    await run('Actualizando…', async () => {
+      await read(data.path)
+      select(new Set([name]))
+      anchor.current = name
+      requestAnimationFrame(() =>
+        box.current
+          ?.querySelector('.file-row.picked')
+          ?.scrollIntoView({ block: 'nearest' }),
+      )
+    })
+  }
   const report = async (result, verb, reload) => {
     if (result.done)
       notify(
         verb +
           ' · ' +
           result.done +
-          (result.done === 1 ? ' archivo' : ' archivos'),
+          (result.done === 1 ? ' elemento' : ' elementos'),
       )
     if (reload && (result.done || result.errors.length)) await read(data.path)
     if (result.errors.length) fail(result.errors.join('\n'))
@@ -127,14 +246,14 @@ export function Files({ id, close, notify }) {
         await invoke('download', {
           id,
           dir: data.path,
-          names: items.map((f) => f.name),
+          items,
         }),
         'Descarga completada',
         false,
       ),
     )
   const remove = (items) =>
-    run('Eliminando…', async () =>
+    run('Revisando selección y eliminando tras confirmar…', async () =>
       report(
         await invoke('delete_files', { id, dir: data.path, items }),
         'Eliminados',
@@ -183,7 +302,7 @@ export function Files({ id, close, notify }) {
   function actions(e, f) {
     e.preventDefault()
     e.stopPropagation()
-    if (busy || f.dir || f.link) return
+    if (busy || f.link) return
     const group = selection.has(f.name) ? chosen : [f]
     if (!selection.has(f.name)) {
       select(new Set([f.name]))
@@ -197,17 +316,29 @@ export function Files({ id, close, notify }) {
       x: Math.max(8, Math.min(x - 202, window.innerWidth - 222)),
       y: Math.max(
         8,
-        Math.min(y + 3, window.innerHeight - (group.length === 1 ? 278 : 130)),
+        Math.min(
+          y + 3,
+          window.innerHeight - (group.length === 1 ? (f.dir ? 166 : 318) : 130),
+        ),
       ),
     })
   }
   function key(e) {
+    if (busy || naming) return
     if (e.target.tagName === 'INPUT' && e.target.type === 'text') return
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
       e.preventDefault()
       select(new Set(names))
     }
-    if (count && (e.key === 'Delete' || (e.key === 'Backspace' && e.metaKey))) {
+    if (count === 1 && e.key === 'F2' && !active(chosen[0])) {
+      e.preventDefault()
+      nameDialog(chosen[0])
+    }
+    if (
+      count &&
+      !chosen.some(active) &&
+      (e.key === 'Delete' || (e.key === 'Backspace' && e.metaKey))
+    ) {
       e.preventDefault()
       remove(chosen)
     }
@@ -230,6 +361,7 @@ export function Files({ id, close, notify }) {
   }, [id])
   useEffect(() => {
     const un = getCurrentWebview().onDragDropEvent(({ payload: p }) => {
+      if (naming) return
       const rect = box.current?.getBoundingClientRect()
       if (!rect) return
       const inside = p.position && p.position.x / devicePixelRatio >= rect.left
@@ -239,7 +371,7 @@ export function Files({ id, close, notify }) {
     return () => {
       un.then((fn) => fn())
     }
-  }, [data, busy])
+  }, [data, busy, naming])
   useEffect(() => {
     if (!menu) return
     const dismiss = (e) => {
@@ -266,6 +398,13 @@ export function Files({ id, close, notify }) {
       <header>
         <FolderOpen /> Archivos SFTP
         <span className="grow" />
+        <Icon
+          title="Nueva carpeta"
+          disabled={!!busy || !data.path.startsWith('/')}
+          onClick={() => nameDialog()}
+        >
+          <FolderPlus />
+        </Icon>
         <Icon
           title="Actualizar"
           disabled={!!busy}
@@ -294,21 +433,28 @@ export function Files({ id, close, notify }) {
         />
       </div>
       <div className="file-tools">
-        <label title="Seleccionar todos los archivos visibles">
+        <label title="Seleccionar todos los elementos visibles">
           <input
             type="checkbox"
             ref={mark}
             checked={all}
             onChange={selectAll}
             disabled={!!busy || !files.length}
-            aria-label="Seleccionar todos los archivos visibles"
+            aria-label="Seleccionar todos los elementos visibles"
           />
           {count ? count + ' de ' + files.length : 'Todos'}
         </label>
         <span className="grow" />
         <Icon
+          title="Renombrar"
+          disabled={!!busy || count !== 1 || active(chosen[0])}
+          onClick={() => nameDialog(chosen[0])}
+        >
+          <TextCursorInput />
+        </Icon>
+        <Icon
           title="Abrir con…"
-          disabled={!!busy || count !== 1}
+          disabled={!!busy || count !== 1 || chosen[0].dir}
           onClick={(e) => actions(e, chosen[0])}
         >
           <Pencil />
@@ -343,14 +489,14 @@ export function Files({ id, close, notify }) {
       >
         {entries.map((f) => {
           const normal = !f.dir && !f.link,
-            checked = normal && selection.has(f.name)
+            checked = !f.link && selection.has(f.name)
           return (
             <div
               key={f.name}
               className={'file-row ' + (checked ? 'picked' : '')}
               onContextMenu={(e) => actions(e, f)}
             >
-              {normal ? (
+              {!f.link ? (
                 <input
                   type="checkbox"
                   checked={checked}
@@ -366,7 +512,11 @@ export function Files({ id, close, notify }) {
                 className="file"
                 disabled={!!busy || f.link}
                 title={f.link ? 'Enlace simbólico · ' + f.name : f.name}
-                onClick={(e) => (f.dir ? open(join(f.name)) : choose(e, f))}
+                onClick={(e) =>
+                  f.dir && !e.metaKey && !e.ctrlKey && !e.shiftKey
+                    ? open(join(f.name))
+                    : choose(e, f)
+                }
                 onDoubleClick={() => normal && edit(f, 'choose')}
               >
                 {f.dir ? (
@@ -381,7 +531,7 @@ export function Files({ id, close, notify }) {
                 <span>{f.name}</span>
                 {normal && <small>{size(f.bytes)}</small>}
               </button>
-              {normal && (
+              {!f.link && (
                 <Icon
                   title={'Opciones de ' + f.name}
                   disabled={!!busy}
@@ -406,7 +556,7 @@ export function Files({ id, close, notify }) {
               ? menu.items[0].name
               : menu.items.length + ' seleccionados'}
           </strong>
-          {menu.items.length === 1 && (
+          {menu.items.length === 1 && !menu.items[0].dir && (
             <>
               <button onClick={() => edit(menu.items[0], 'text')}>
                 <FileText /> Editar con TextEdit
@@ -420,6 +570,14 @@ export function Files({ id, close, notify }) {
               <small>Los cambios se suben al guardar.</small>
             </>
           )}
+          {menu.items.length === 1 && (
+            <button
+              disabled={active(menu.items[0])}
+              onClick={() => nameDialog(menu.items[0])}
+            >
+              <TextCursorInput /> Renombrar…
+            </button>
+          )}
           <button onClick={() => download(menu.items)}>
             <Download /> Descargar{menu.items.length > 1 ? ' selección' : ''}…
           </button>
@@ -430,7 +588,18 @@ export function Files({ id, close, notify }) {
           >
             <Trash2 /> Eliminar del servidor…
           </button>
+          {menu.items.some(active) && (
+            <small>Finaliza la edición para renombrar o eliminar.</small>
+          )}
         </div>
+      )}
+      {naming && (
+        <NameDialog
+          item={naming.item}
+          dir={data.path}
+          close={() => showName(null)}
+          save={saveName}
+        />
       )}
       {edits.length > 0 && (
         <div className="sync-list scroll">

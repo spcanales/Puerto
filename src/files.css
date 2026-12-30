@@ -209,3 +209,37 @@
     width: 200px;
   }
 }
+.file-name {
+  color: inherit;
+  max-width: calc(100vw - 32px);
+  width: 420px;
+}
+.file-name::backdrop {
+  background: #05091199;
+  backdrop-filter: blur(3px);
+}
+.file-name p:first-of-type {
+  color: #9fb4ca;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 0 0 17px;
+}
+.file-name p svg {
+  color: var(--accent);
+}
+.file-name input {
+  font-size: 14px;
+}
+.sftp-menu {
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+}
+.sftp-menu small:last-child {
+  margin: 4px 0 0;
+  border: 0;
+  padding-bottom: 4px;
+}
+.file-error p {
+  min-width: 0;
+}

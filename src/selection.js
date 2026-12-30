@@ -19,8 +19,10 @@ export function selectFiles(
   else next.add(name)
   return next
 }
-export function visibleFiles(entries, hidden) {
-  return entries.filter(
-    (e) => !e.dir && !e.link && (hidden || !e.name.startsWith('.')),
-  )
+export function visibleItems(entries, hidden) {
+  return entries.filter((e) => !e.link && (hidden || !e.name.startsWith('.')))
+}
+
+export function hasActiveEdit(edits, path) {
+  return edits.some((e) => e.path === path || e.path.startsWith(path + '/'))
 }

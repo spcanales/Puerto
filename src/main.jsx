@@ -162,6 +162,7 @@ function App() {
   }
   useEffect(() => {
     function key(e) {
+      if (document.querySelector('.file-name[open]')) return
       if (e.key === 'Escape' && document.querySelector('.sftp-menu')) return
       if (e.key === 'Escape') {
         if (settings || editor) closeModal()
