@@ -1,0 +1,62 @@
+# Puerto 0.2.0
+
+Puerto es una terminal para macOS en Apple Silicon. Permite abrir sesiones locales y SSH en pestañas, dividir paneles, transferir archivos por SFTP y guardar contraseñas en el Llavero de macOS. Usa Rust, Tauri 2, React, xterm.js, SQLite y OpenSSH.
+
+El proyecto toma como base [Electerm](https://github.com/electerm/electerm) y reutiliza sus temas y su importador de marcadores bajo la [licencia MIT de Electerm](licenses/Electerm.txt).
+
+## Uso
+
+- **⌘T** abre zsh con tu configuración de inicio. Usa Tab para completar y las flechas para recorrer el historial de la shell.
+- **⌘N** crea un perfil SSH. Admite un host o un alias de `~/.ssh/config`. El puerto y el usuario vacíos usan los valores de OpenSSH. Una clave es opcional. La primera conexión muestra la huella del servidor en la terminal. Compruébala antes de aceptarla.
+- **⌘D** divide la pestaña en dos sesiones independientes. **⌘W** cierra el panel activo. Al cerrar el último se inicia otra terminal local.
+- **⌘F** busca texto. **⌘B** oculta la barra lateral. **⌘,** abre preferencias. **⌘+** y **⌘−** ajustan la fuente.
+- **SFTP** aparece en una sesión SSH. Tras autenticarte, ábrelo para navegar, descargar archivos o subirlos desde Finder. La subida requiere confirmación y puede reemplazar archivos con el mismo nombre.
+- **Túnel local SSH** redirige un puerto de 127.0.0.1 a un destino accesible desde el servidor mientras esté abierta la sesión.
+
+## Contraseña SSH
+
+En **Nueva conexión** o **Editar conexión**, escribe la contraseña SSH y elige **Solo guardar** o **Guardar y conectar**. La casilla **Guardar en el Llavero de macOS** está activada inicialmente. Desmárcala si quieres usar la contraseña una sola vez al conectar.
+
+- Con el campo vacío y sin contraseña guardada, OpenSSH pide las credenciales que necesite en la terminal.
+- Al editar, deja el campo vacío y la casilla marcada para conservar la contraseña. Escribe otra para reemplazarla. Desmarca la casilla y guarda para quitarla.
+- Cambiar de host, usuario o puerto descarta la contraseña anterior al guardar. Eliminar el perfil también elimina su contraseña del Llavero.
+- La contraseña se presenta una vez por sesión. Si falla, vuelve a escribirla en la terminal. La huella del servidor, las frases de paso de las claves y el segundo factor se comprueban por separado.
+- La base SQLite guarda el indicador de contraseña guardada. El secreto queda en el Llavero. macOS puede solicitar acceso tras una actualización de la aplicación.
+
+## Perfiles y privacidad
+
+Importar perfiles acepta un JSON de marcadores de Electerm sin cifrar. Se conservan el nombre, host, usuario, puerto y carpeta de conexiones SSH compatibles. No se importan contraseñas, claves ni comandos de inicio. Revisa el host antes de conectar.
+
+Los perfiles están en `~/Library/Application Support/cl.puerto.terminal/puerto.sqlite3`. La base local contiene metadatos y rutas de claves en claro. OpenSSH usa el agente y las frases de paso disponibles en el llavero de macOS. El historial lo gestiona cada shell. Cerrar una pestaña termina sus sesiones sin pedir confirmación.
+
+## Compilación local
+
+En un Mac con las herramientas de Xcode, Node.js 24 y Rust 1.93.1 o compatible, ejecuta estos comandos en la raíz del repositorio.
+
+```sh
+npm ci
+npm test
+npm run tauri -- build --bundles app --no-sign
+codesign --force --sign - src-tauri/target/release/bundle/macos/Puerto.app
+codesign --verify --deep --strict src-tauri/target/release/bundle/macos/Puerto.app
+```
+
+El paquete tiene firma local ad hoc. Para desarrollo usa `npm run tauri -- dev`.
+
+## Alcance
+
+Esta versión incluye SSH, una redirección local por perfil y SFTP de archivos individuales. No incluye RDP, VNC, FTP ni sincronización. El explorador SFTP requiere que el servidor permita abrir otro canal en la conexión. Para nombres con comodines, enlaces simbólicos o carpetas completas usa el cliente sftp desde la terminal.
+
+## Pruebas adicionales
+
+Tras compilar, `python3 tests/ssh_local.py` verifica el acceso por contraseña con un servidor temporal en 127.0.0.1. Requiere AsyncSSH. Genera una clave de host efímera y usa archivos de prueba para las huellas.
+
+Para comprobar el Llavero, `cargo test --manifest-path src-tauri/Cargo.toml --release --features custom-protocol keychain_round_trip -- --ignored` crea y elimina una entrada de prueba.
+
+## Créditos y licencias
+
+Puerto se distribuye bajo la [licencia MIT](LICENSE) de Sergio Parada.
+
+Gracias a **ZHAO Xudong** y a la comunidad de [Electerm](https://github.com/electerm/electerm). Puerto incorpora en [`src/electerm/`](src/electerm/) los archivos `theme-defaults.js`, `parse-bookmark-import.js` y `validate-import-ids.js` de la [revisión 818b856 de Electerm](https://github.com/electerm/electerm/tree/818b85692ace41b660c1b68362f1fd5d110f22ac/src/client/common). Puerto adapta `uid.js` para generar identificadores mediante Web Crypto.
+
+El [aviso de copyright y el texto completo de la licencia MIT de Electerm](licenses/Electerm.txt) se conservan en el repositorio y se incluyen en los recursos de la aplicación junto con las [licencias de terceros](licenses/).
