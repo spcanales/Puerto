@@ -1,4 +1,4 @@
-# Puerto 0.4.0
+# Puerto 0.5.0
 
 Puerto es una terminal para macOS en Apple Silicon. Permite abrir sesiones locales y SSH en pestañas, dividir paneles, transferir archivos por SFTP y guardar contraseñas en el Llavero de macOS. Usa Rust, Tauri 2, React, xterm.js, SQLite y OpenSSH.
 
@@ -10,19 +10,27 @@ El proyecto toma como base [Electerm](https://github.com/electerm/electerm) y re
 - **⌘N** crea un perfil SSH. Admite un host o un alias de `~/.ssh/config`. El puerto y el usuario vacíos usan los valores de OpenSSH. Una clave es opcional. La primera conexión muestra la huella del servidor en la terminal. Compruébala antes de aceptarla.
 - **⌘D** divide la pestaña en dos sesiones independientes. **⌘W** cierra el panel activo. Al cerrar el último se inicia otra terminal local.
 - **⌘F** busca texto. **⌘B** oculta la barra lateral. **⌘,** abre preferencias. **⌘+** y **⌘−** ajustan la fuente.
-- **SFTP** aparece en una sesión SSH. Tras autenticarte, ábrelo para navegar, descargar archivos o subirlos desde Finder. La subida requiere confirmación y puede reemplazar archivos con el mismo nombre.
+- **SFTP** aparece en una sesión SSH. Tras autenticarte, ábrelo para navegar, descargar archivos y carpetas o subirlos desde Finder. La subida requiere confirmación y puede reemplazar archivos con el mismo nombre.
 - **Túnel local SSH** redirige un puerto de 127.0.0.1 a un destino accesible desde el servidor mientras esté abierta la sesión.
 
 ## Archivos SFTP
 
+- Arrastra carpetas y archivos juntos desde Finder al explorador de Puerto. También puedes usar **Subir carpeta** o **Subir archivos**. Revisa la ruta y el recuento antes de confirmar la subida. Se incluyen los archivos ocultos y las carpetas vacías. Se omiten los enlaces simbólicos y los archivos especiales. Las carpetas existentes se combinan y se reemplazan los archivos con el mismo nombre. Los demás archivos del servidor se conservan.
+- Durante la preparación, Puerto calcula el tamaño total. La barra muestra el nombre actual, el porcentaje por bytes, los bytes transferidos y los elementos completados. El recuento incluye las carpetas. En una selección sin datos, el porcentaje se calcula por elementos. La barra llega al 100 % al confirmar el último elemento.
 - Usa **Nueva carpeta** (carpeta con +) junto a **Actualizar**. Para cambiar el nombre de un archivo o una carpeta, usa **… → Renombrar…** o selecciona el elemento y pulsa **F2**. Puerto rechaza nombres que ya existan en esa ubicación.
 - Un clic en el nombre de una carpeta abre su contenido. Marca archivos y carpetas con sus casillas, ⌘ y clic o ⇧ y clic para seleccionar un rango. **Todos** incluye los elementos visibles salvo enlaces simbólicos.
 - **Descargar** pide una ubicación para un archivo individual. Para una carpeta o varios elementos, elige la carpeta de destino. Puerto conserva la estructura, los archivos ocultos y las carpetas vacías. Omite los enlaces simbólicos y los destinos existentes, y muestra un aviso. Cada carpeta se guarda con su nombre definitivo al completar su descarga.
 - Usa **…** o clic derecho para abrir el menú de una selección. **Eliminar del servidor…** es permanente. Antes de eliminar carpetas, Puerto cuenta los archivos, las subcarpetas y los enlaces. La confirmación incluye el contenido oculto. Se eliminan los enlaces, sin seguirlos. Puerto vuelve a comprobar el contenido antes de empezar el borrado de cada carpeta. Una desconexión o un error de permisos durante el borrado puede dejar una carpeta parcialmente eliminada.
 - Finaliza las ediciones activas en la sesión antes de renombrar o eliminar un archivo o una carpeta que lo contenga.
 - Abre una copia con **TextEdit**, **Vista Previa** o **Abrir con…**. También puedes hacer doble clic para elegir una aplicación. Guarda en la misma ruta local y espera a ver **Guardado en el servidor** antes de cerrar la conexión. Guardar con otro nombre no actualiza el original.
-- La sincronización sigue activa al ocultar el panel y al cambiar de pestaña. Se detiene al pulsar **Finalizar edición**, cerrar la sesión SSH o salir de Puerto. **Mostrar copia local en Finder** revela el archivo en la caché privada de Puerto. Las copias permanecen en `~/Library/Caches/cl.puerto.terminal/Ediciones/` hasta que se borren o macOS limpie la caché.
+- La sincronización y las transferencias siguen activas al cambiar de pestaña. Al pulsar **Finalizar edición** se detiene la sincronización de ese archivo. **Mostrar copia local en Finder** revela el archivo en la caché privada de Puerto. Las copias permanecen en `~/Library/Caches/cl.puerto.terminal/Ediciones/` hasta que se borren o macOS limpie la caché.
 - Si el contenido remoto cambió, la subida se pausa y se conserva la copia local. Revisa ambas versiones antes de sustituir el archivo. El reemplazo utiliza un archivo temporal en la misma carpeta y requiere permisos de escritura y la extensión SFTP `posix-rename@openssh.com`. Se conservan los permisos básicos del archivo. El propietario, los enlaces duros y las ACL pueden cambiar al reemplazarlo.
+
+## Cierre de conexiones
+
+- Cerrar el explorador SFTP detiene sus operaciones y la sincronización de las copias abiertas. Puerto pide confirmación si hay actividad. La terminal SSH y su túnel continúan abiertos en su pestaña.
+- Al cerrar un panel de terminal o una pestaña, Puerto cierra los canales SFTP asociados, la sesión de terminal y su túnel. Al cerrar la ventana o salir de la aplicación se cierran todas las sesiones. Puerto espera la salida de los procesos que inició y limpia los sockets temporales.
+- Una transferencia interrumpida puede dejar elementos que ya se completaron. Si se pierde la conexión también puede quedar un archivo temporal. Los procesos que se independizaron de la terminal o se ejecutan en el servidor fuera de la sesión pueden continuar.
 
 ## Contraseña SSH
 
@@ -56,11 +64,11 @@ El paquete tiene firma local ad hoc. Para desarrollo usa `npm run tauri -- dev`.
 
 ## Alcance
 
-El explorador utiliza russh-sftp sobre un canal de la sesión OpenSSH activa. Admite operaciones individuales y en lote con archivos y carpetas. Las operaciones recursivas no siguen enlaces simbólicos. Si el árbol contiene archivos especiales o nombres no admitidos, Puerto detiene la operación sobre esa carpeta. La aplicación incluye una redirección local por perfil.
+El explorador utiliza russh-sftp sobre un canal de la sesión OpenSSH activa. Admite operaciones individuales y en lote con archivos y carpetas. Las operaciones recursivas no siguen enlaces simbólicos. Al descargar o eliminar una carpeta con archivos especiales o nombres no admitidos, Puerto detiene la operación sobre esa carpeta. La aplicación incluye una redirección local por perfil.
 
 ## Pruebas adicionales
 
-Tras compilar, `python3 tests/ssh_local.py` verifica el acceso por contraseña con un servidor temporal en 127.0.0.1. Usa `python3 tests/sftp_local.py` para probar la creación de carpetas, el cambio de nombre, las transferencias, la edición y el borrado recursivo sobre un canal SSH local. Ambas pruebas requieren AsyncSSH y usan claves efímeras.
+Tras compilar, `python3 tests/ssh_local.py` verifica el acceso por contraseña con un servidor temporal en 127.0.0.1. Usa `python3 tests/sftp_local.py` para probar la creación de carpetas, las transferencias recursivas, los contadores, el cambio de nombre, la edición, el borrado y el cierre de la sesión SSH local. Ambas pruebas requieren AsyncSSH y usan claves efímeras.
 
 Para comprobar el Llavero, `cargo test --manifest-path src-tauri/Cargo.toml --release --features custom-protocol keychain_round_trip -- --ignored` crea y elimina una entrada de prueba.
 
