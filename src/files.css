@@ -257,61 +257,125 @@
   gap: 6px;
   font-size: 12px;
 }
+.transfers {
+  flex: none;
+  border-top: 1px solid var(--line);
+  margin-top: 6px;
+}
+.transfer-toggle {
+  width: 100%;
+  padding: 6px 2px;
+  gap: 5px;
+  color: #c4d3e4;
+  font-size: 12px;
+  font-weight: 600;
+}
+.transfer-toggle b {
+  color: var(--accent);
+  padding: 1px 6px;
+  background: #203c44;
+  border-radius: 10px;
+  font-size: 11px;
+}
+.transfer-list {
+  max-height: min(32vh, 320px);
+  overscroll-behavior: contain;
+}
+.transfer-list[hidden] {
+  display: none;
+}
 .transfer {
+  --meter: var(--accent);
   background: #101925;
   border: 1px solid #284554;
-  border-radius: 9px;
-  margin-top: 7px;
-  padding: 11px 12px;
+  border-radius: 8px;
+  padding: 5px 9px 7px;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.transfer div {
+.transfer + .transfer {
+  margin-top: 5px;
+}
+.transfer.paused {
+  --meter: #f7c67e;
+}
+.transfer-head,
+.transfer-info {
   display: flex;
   align-items: center;
-  gap: 7px;
-  margin-bottom: 4px;
+  gap: 5px;
 }
-.transfer svg,
-.transfer b {
-  color: var(--accent);
+.transfer-head > svg,
+.transfer-head b {
+  color: var(--meter);
+}
+.transfer .icon {
+  width: 24px;
+  height: 24px;
+}
+.transfer .icon:last-child:hover {
+  color: #ff9f9f;
+}
+.transfer svg {
+  width: 14px;
+  height: 14px;
 }
 .transfer progress {
   display: block;
   appearance: none;
   -webkit-appearance: none;
   width: 100%;
-  height: 5px;
+  height: 4px;
   border: 0;
   border-radius: 6px;
   overflow: hidden;
-  margin: 10px 0;
+  margin: 4px 0 6px;
   background: #304157;
 }
 .transfer progress::-webkit-progress-bar {
   background: #304157;
 }
 .transfer progress::-webkit-progress-value {
-  background: var(--accent);
+  background: var(--meter);
   border-radius: 6px;
 }
-.transfer .transfer-actions {
-  margin: 10px 0 0;
+.transfer-info {
+  font-size: 11px;
+  color: #bdcbda;
+  gap: 7px;
+  white-space: nowrap;
 }
-.transfer-actions button {
-  flex: 1;
-  padding: 6px;
-  font-size: 12px;
-  gap: 5px;
-}
-.transfer-actions button:last-child svg {
-  color: inherit;
+.transfer-info [role='status'] {
+  color: var(--meter);
 }
 .transfer-name {
   flex: 1;
+}
+.transfer-path {
+  display: block;
+  margin-top: 2px;
+}
+.transfer-name,
+.transfer-path {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.transfer p.error {
+  white-space: pre-line;
+  user-select: text;
+  margin: 4px 0;
+  max-height: 68px;
+  overflow: auto;
+  font-size: 11px;
+}
+@media (max-height: 590px) {
+  .transfer-list {
+    max-height: 100px;
+  }
+  .files .toggle {
+    margin-block: 5px;
+  }
 }
 .drop-target {
   pointer-events: none;

@@ -1,11 +1,18 @@
-import React, { useState, useRef, useEffect } from 'react'
+import React, { useState, useRef, useEffect, useSyncExternalStore } from 'react'
 import { Channel, invoke } from '@tauri-apps/api/core'
-import { percentage, insidePanel } from './transfer'
+import {
+  percentage,
+  insidePanel,
+  createTransfer,
+  affectsDirectory,
+} from './transfer'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { confirm } from '@tauri-apps/plugin-dialog'
 import {
   ArrowUp,
+  ChevronDown,
+  ChevronRight,
   Pause,
   Play,
   RefreshCw,
@@ -145,7 +152,8 @@ function NameDialog({ item, dir, close, save }) {
 
 const locations = new Map()
 let nextTransfer = 0
-function TransferBar({ job, request }) {
+function TransferBar({ job, request, dismiss }) {
+  const info = useSyncExternalStore(job.subscribe, job.snapshot)
   const [paused, pause] = useState(false)
   const [pending, setPending] = useState('')
   const [error, fail] = useState('')
@@ -162,71 +170,121 @@ function TransferBar({ job, request }) {
     }
     setPending('')
   }
-  const value = percentage(job)
-  const Icon = job.upload ? Upload : Download
-  const label =
-    pending === 'cancel'
+  const value = percentage(info)
+  const direction = job.upload ? 'Subida' : 'Descarga'
+  const name = info.name.split('/').pop() || job.dir
+  const title = direction + ' · ' + name
+  const status = info.failure
+    ? 'Con errores'
+    : pending === 'cancel'
       ? 'Cancelando…'
       : paused
         ? 'En pausa'
-        : !job.count
-          ? job.upload
-            ? 'Preparando subida…'
-            : 'Preparando descarga…'
-          : job.upload
-            ? 'Subiendo'
-            : 'Descargando'
+        : info.queued
+          ? 'En cola'
+          : !info.count
+            ? 'Preparando…'
+            : job.upload
+              ? 'Subiendo'
+              : 'Descargando'
+  const path = info.name.startsWith('/') ? info.name : job.dir
+  const toggle = paused ? 'Reanudar' : 'Pausar'
   return (
-    <section className="transfer" role="group" aria-label="Transferencia SFTP">
-      <div>
-        <Icon />
-        <strong role="status">{label}</strong>
-        <span className="grow" />
-        {job.count > 0 && <b>{value} %</b>}
+    <section
+      className={'transfer' + (paused ? ' paused' : '')}
+      role="group"
+      aria-label={title}
+    >
+      <div className="transfer-head">
+        {job.upload ? (
+          <Upload aria-label="Subida" />
+        ) : (
+          <Download aria-label="Descarga" />
+        )}
+        <strong className="transfer-name" title={path}>
+          {name}
+        </strong>
+        {!info.failure && info.count > 0 && <b>{value} %</b>}
+        {info.failure ? (
+          <Icon title="Descartar aviso" onClick={dismiss}>
+            <X />
+          </Icon>
+        ) : (
+          value < 100 && (
+            <>
+              <Icon
+                title={toggle}
+                disabled={!!pending}
+                onClick={() => act(paused ? 'resume' : 'pause')}
+              >
+                {paused ? <Play /> : <Pause />}
+              </Icon>
+              <Icon
+                title="Cancelar"
+                disabled={!!pending}
+                onClick={() => act('cancel')}
+              >
+                <X />
+              </Icon>
+            </>
+          )
+        )}
       </div>
-      <progress
-        aria-label={job.upload ? 'Progreso de subida' : 'Progreso de descarga'}
-        max={100}
-        value={job.count || paused ? value : undefined}
-      />
-      {job.count > 0 && (
-        <>
-          <div>
-            <span className="transfer-name" title={job.name}>
-              {job.name.split('/').pop() || 'Preparando…'}
-            </span>
-            <small>
-              {job.completed} de {job.count}
-            </small>
-          </div>
-          <small>
-            {size(job.bytes)} de {size(job.total)}
-          </small>
-        </>
+      {!info.failure && (
+        <progress
+          aria-label={'Progreso de ' + direction.toLowerCase() + ' de ' + name}
+          max={100}
+          value={info.count || paused || info.queued ? value : undefined}
+        />
       )}
-      {value < 100 && (
-        <div className="transfer-actions">
-          <button
-            className="border"
-            disabled={!!pending}
-            onClick={() => act(paused ? 'resume' : 'pause')}
-          >
-            {paused ? <Play /> : <Pause />} {paused ? 'Reanudar' : 'Pausar'}
-          </button>
-          <button
-            className="border"
-            disabled={!!pending}
-            onClick={() => act('cancel')}
-          >
-            <X /> Cancelar
-          </button>
-        </div>
-      )}
-      {error && (
+      <div className="transfer-info">
+        <span role="status">{status}</span>
+        <span className="grow" />
+        {info.count > 1 && (
+          <span title="Elementos completados">
+            {info.completed}/{info.count}
+          </span>
+        )}
+        {info.count > 0 && (
+          <span>
+            {size(info.bytes)} de {size(info.total)}
+          </span>
+        )}
+      </div>
+      <small className="transfer-path" title={path}>
+        {job.dir}
+      </small>
+      {(info.failure || error) && (
         <p className="error" role="alert">
-          {error}
+          {info.failure || error}
         </p>
       )}
+    </section>
+  )
+}
+
+function Transfers({ jobs, request, dismiss }) {
+  const [folded, fold] = useState(false)
+  return (
+    <section className="transfers" aria-label="Transferencias SFTP">
+      <button
+        className="transfer-toggle"
+        aria-expanded={!folded}
+        onClick={() => fold(!folded)}
+      >
+        {folded ? <ChevronRight /> : <ChevronDown />} Transferencias{' '}
+        <b>{jobs.length}</b>
+      </button>
+      <div className="transfer-list scroll" hidden={folded}>
+        {jobs.map((job) => (
+          <TransferBar
+            key={job.transferId}
+            job={job}
+            request={request}
+            dismiss={() => dismiss(job)}
+          />
+        ))}
+      </div>
     </section>
   )
 }
@@ -234,7 +292,11 @@ export function Files({ id, panel, shown, close, notify }) {
   const { view } = panel
   const disposed = useRef(false),
     opening = useRef(null)
-  const [job, updateJob] = useState(null)
+  const [jobs, setJobs] = useState([])
+  const transfers = useRef(new Set())
+  const revision = useRef(0)
+  const refreshNeeded = useRef(false)
+  const refreshing = useRef(false)
   const request = (cmd, params) => invoke(cmd, { ...params, id, view })
 
   const [data, set] = useState({ path: locations.get(id) || '.', entries: [] })
@@ -282,11 +344,37 @@ export function Files({ id, panel, shown, close, notify }) {
       fail(String(e))
     } finally {
       pending.current = false
-      updateJob(null)
       wait('')
+      if (refreshNeeded.current) refreshDirectory(latest.current)
+    }
+  }
+  // A completed upload must not redirect the user or replace a newer listing.
+  async function refreshDirectory(dir) {
+    if (
+      disposed.current ||
+      (!pending.current && !affectsDirectory(dir, latest.current))
+    )
+      return
+    refreshNeeded.current = true
+    if (pending.current || refreshing.current) return
+    refreshing.current = true
+    try {
+      while (refreshNeeded.current && !pending.current && !disposed.current) {
+        refreshNeeded.current = false
+        const path = latest.current
+        try {
+          await read(path, false)
+        } catch (e) {
+          if (!pending.current && path === latest.current && !disposed.current)
+            fail(String(e))
+        }
+      }
+    } finally {
+      refreshing.current = false
     }
   }
   async function read(path, reset = true) {
+    const seq = ++revision.current
     if (!opening.current) {
       opening.current = request('open_files', {})
       try {
@@ -298,12 +386,12 @@ export function Files({ id, panel, shown, close, notify }) {
     }
     if (disposed.current) return
     const response = await request('list', { path })
-    if (disposed.current) return
+    if (disposed.current || seq !== revision.current) return
     if (!reset && response.path !== latest.current) return
     latest.current = response.path
     locations.set(id, response.path)
     set(response)
-    if (pathField.current) pathField.current.value = response.path
+    if (reset && pathField.current) pathField.current.value = response.path
     if (reset) clear()
   }
   const open = (path) => run('Leyendo carpeta…', () => read(path))
@@ -343,33 +431,58 @@ export function Files({ id, panel, shown, close, notify }) {
       await read(data.path)
     if (result.errors.length) fail(result.errors.join('\n'))
   }
-  const transfer = (upload, params) =>
-    run(upload ? 'Preparando subida…' : 'Preparando descarga…', async () => {
-      const transferId = String(++nextTransfer)
-      const progress = new Channel()
-      let active = true
-      progress.onmessage = (value) => {
-        if (active && !disposed.current)
-          updateJob({ ...value, upload, transferId })
+  const dismiss = (job) =>
+    setJobs((current) => current.filter((other) => other !== job))
+  async function transfer(upload, params) {
+    if (disposed.current || pending.current) return
+    showMenu(null)
+    const dir = data.path
+    const transferId = String(++nextTransfer)
+    const initial = upload
+      ? params.paths[0]?.split('/').pop()
+      : params.items[0]?.name
+    const job = createTransfer(transferId, upload, dir, initial || '')
+    const progress = new Channel()
+    const running = transfers.current
+    running.add(job)
+    let visible = false
+    function show(value) {
+      job.update(value)
+      if (!visible) {
+        visible = true
+        setJobs((current) => [job, ...current])
       }
-      let result
-      try {
-        result = await request(upload ? 'upload' : 'download', {
-          dir: data.path,
-          transferId,
-          progress,
-          ...params,
-        })
-      } finally {
-        active = false
-        updateJob(null)
+    }
+    progress.onmessage = (value) => {
+      if (!disposed.current && running.has(job)) show(value)
+    }
+    try {
+      const result = await request(upload ? 'upload' : 'download', {
+        dir,
+        transferId,
+        progress,
+        ...params,
+      })
+      if (disposed.current) return
+      const name = job.snapshot().name.split('/').pop() || dir
+      if (result.errors.length) show({ failure: result.errors.join('\n') })
+      else {
+        dismiss(job)
+        if (result.cancelled) notify('Transferencia cancelada · ' + name)
+        else if (result.done)
+          notify(
+            (upload ? 'Subida completada' : 'Descarga completada') +
+              ' · ' +
+              name,
+          )
       }
-      await report(
-        result,
-        upload ? 'Subida completada' : 'Descarga completada',
-        upload,
-      )
-    })
+    } catch (e) {
+      if (!disposed.current) show({ failure: String(e) })
+    } finally {
+      running.delete(job)
+      if (upload && visible && !disposed.current) refreshDirectory(dir)
+    }
+  }
   const upload = (paths = [], folders = false) =>
     transfer(true, { paths, folders })
   const download = (items) => transfer(false, { items })
@@ -445,7 +558,7 @@ export function Files({ id, panel, shown, close, notify }) {
     })
   }
   function key(e) {
-    if (busy || naming) return
+    if (busy || naming || e.target.closest('.transfers')) return
     if (e.target.tagName === 'INPUT' && e.target.type === 'text') return
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
       e.preventDefault()
@@ -477,8 +590,7 @@ export function Files({ id, panel, shown, close, notify }) {
     const sync = listen('sftp-edit', ({ payload: e }) => {
       if (e.id !== id) return
       refreshEdits().catch(notify)
-      if (e.status === 'saved' && !pending.current)
-        read(latest.current, false).catch((e) => fail(String(e)))
+      if (e.status === 'saved') refreshDirectory(latest.current)
     })
     return () => {
       disposed.current = true
@@ -488,7 +600,7 @@ export function Files({ id, panel, shown, close, notify }) {
   }, [id])
   async function requestClose() {
     if (
-      (job || edits.length || busy) &&
+      (transfers.current.size || edits.length || busy) &&
       !(await confirm(
         'Se detendrán las operaciones y la sincronización de este explorador. Se conservarán las copias locales de edición y la terminal SSH seguirá abierta.',
         {
@@ -809,15 +921,14 @@ export function Files({ id, panel, shown, close, notify }) {
           ))}
         </div>
       )}
-      {job ? (
-        <TransferBar key={job.transferId} job={job} request={request} />
-      ) : (
-        busy && (
-          <div className="file-busy" role="status">
-            <LoaderCircle className="spin" />
-            {busy}
-          </div>
-        )
+      {busy && (
+        <div className="file-busy" role="status">
+          <LoaderCircle className="spin" />
+          {busy}
+        </div>
+      )}
+      {jobs.length > 0 && (
+        <Transfers jobs={jobs} request={request} dismiss={dismiss} />
       )}
       <label className="toggle">
         <input
@@ -831,28 +942,26 @@ export function Files({ id, panel, shown, close, notify }) {
         />
         Mostrar ocultos
       </label>
-      {!job && (
-        <>
-          <div className="upload-actions">
-            <button
-              className="border"
-              disabled={!!busy || !data.path.startsWith('/')}
-              onClick={() => upload()}
-            >
-              <Upload />
-              Subir archivos
-            </button>
-            <button
-              className="border"
-              disabled={!!busy || !data.path.startsWith('/')}
-              onClick={() => upload([], true)}
-            >
-              <FolderUp />
-              Subir carpeta
-            </button>
-          </div>
-          <small>Arrastra archivos o carpetas desde Finder.</small>
-        </>
+      <div className="upload-actions">
+        <button
+          className="border"
+          disabled={!!busy || !data.path.startsWith('/')}
+          onClick={() => upload()}
+        >
+          <Upload />
+          Subir archivos
+        </button>
+        <button
+          className="border"
+          disabled={!!busy || !data.path.startsWith('/')}
+          onClick={() => upload([], true)}
+        >
+          <FolderUp />
+          Subir carpeta
+        </button>
+      </div>
+      {!jobs.length && (
+        <small>Arrastra archivos o carpetas desde Finder.</small>
       )}
       {drag && (
         <div className="drop-target">
