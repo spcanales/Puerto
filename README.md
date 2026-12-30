@@ -1,4 +1,4 @@
-# Puerto 0.5.0
+# Puerto 0.6.0
 
 Puerto es una terminal para macOS en Apple Silicon. Permite abrir sesiones locales y SSH en pestañas, dividir paneles, transferir archivos por SFTP y guardar contraseñas en el Llavero de macOS. Usa Rust, Tauri 2, React, xterm.js, SQLite y OpenSSH.
 
@@ -17,6 +17,7 @@ El proyecto toma como base [Electerm](https://github.com/electerm/electerm) y re
 
 - Arrastra carpetas y archivos juntos desde Finder al explorador de Puerto. También puedes usar **Subir carpeta** o **Subir archivos**. Revisa la ruta y el recuento antes de confirmar la subida. Se incluyen los archivos ocultos y las carpetas vacías. Se omiten los enlaces simbólicos y los archivos especiales. Las carpetas existentes se combinan y se reemplazan los archivos con el mismo nombre. Los demás archivos del servidor se conservan.
 - Durante la preparación, Puerto calcula el tamaño total. La barra muestra el nombre actual, el porcentaje por bytes, los bytes transferidos y los elementos completados. El recuento incluye las carpetas. En una selección sin datos, el porcentaje se calcula por elementos. La barra llega al 100 % al confirmar el último elemento.
+- **Pausar** detiene la subida o descarga al terminar el bloque en curso. **Reanudar** continúa desde ese punto mientras la sesión siga abierta. **Cancelar** descarta la copia parcial y detiene el resto del lote sin cerrar el explorador ni la terminal. Los elementos ya publicados se conservan. Una carpeta descargada a medias se descarta completa.
 - Usa **Nueva carpeta** (carpeta con +) junto a **Actualizar**. Para cambiar el nombre de un archivo o una carpeta, usa **… → Renombrar…** o selecciona el elemento y pulsa **F2**. Puerto rechaza nombres que ya existan en esa ubicación.
 - Un clic en el nombre de una carpeta abre su contenido. Marca archivos y carpetas con sus casillas, ⌘ y clic o ⇧ y clic para seleccionar un rango. **Todos** incluye los elementos visibles salvo enlaces simbólicos.
 - **Descargar** pide una ubicación para un archivo individual. Para una carpeta o varios elementos, elige la carpeta de destino. Puerto conserva la estructura, los archivos ocultos y las carpetas vacías. Omite los enlaces simbólicos y los destinos existentes, y muestra un aviso. Cada carpeta se guarda con su nombre definitivo al completar su descarga.
