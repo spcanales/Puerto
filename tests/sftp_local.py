@@ -47,7 +47,9 @@ async def verify(binary):
                     raise RuntimeError("Falló la sesión local de prueba")
                 test = await asyncio.create_subprocess_exec(
                     binary, "--ignored", "local_ssh_channel", "--nocapture",
-                    env=dict(os.environ, PUERTO_SFTP_FIXTURE=socket),
+                    env=dict(os.environ, PUERTO_SFTP_FIXTURE=socket,
+                             PUERTO_TEST_PORT=str(port), PUERTO_TEST_IDENTITY=str(identity),
+                             PUERTO_TEST_KNOWN=str(known)),
                 )
                 try:
                     return await asyncio.wait_for(test.wait(), 60)
