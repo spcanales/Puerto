@@ -1,5 +1,5 @@
 use super::*;
-use crate::remote::{join, Hash, Remote};
+use crate::remote::{join, Browser, Hash};
 use sha2::{Digest, Sha256};
 use std::{os::unix::fs::MetadataExt, path::Path, time::Duration};
 use tauri::Emitter;
@@ -18,6 +18,9 @@ pub struct Edit {
 #[derive(Clone, Default)]
 pub struct Edits(Arc<Mutex<HashMap<String, Edit>>>);
 impl Edits {
+    pub fn end(&self, id: u32) {
+        self.0.lock().unwrap().retain(|_, e| e.id != id);
+    }
     pub fn active(&self, id: u32, path: &str) -> bool {
         self.0.lock().unwrap().values().any(|e| {
             e.id == id
@@ -118,12 +121,13 @@ pub async fn edit_file(
     state: State<'_, Sessions>,
     edits: State<'_, Edits>,
     id: u32,
+    view: String,
     dir: String,
     name: String,
     editor: String,
 ) -> Res<bool> {
     let path = join(&dir, &name)?;
-    let socket = files::socket(&state, id)?;
+    let browser = files::browser(&state, id, &view)?;
     let Some(editor) = editor_path(&app, &editor)? else {
         return Ok(false);
     };
@@ -138,7 +142,7 @@ pub async fn edit_file(
         launch(&e.local, Some(&editor))?;
         return Ok(true);
     }
-    let remote = Remote::connect(&socket).await?;
+    let remote = browser.connect().await?;
     if !remote.can_replace() {
         return Err(
             "Este servidor no permite edición con reemplazo seguro. Puedes descargar el archivo."
@@ -168,13 +172,14 @@ pub async fn edit_file(
         status: "watching".into(),
         error: String::new(),
     };
+    browser.check()?;
     edits.insert(edit.clone())?;
     if let Err(e) = launch(&edit.local, Some(&editor)) {
         edits.0.lock().unwrap().remove(&token);
         return Err(e);
     }
     let all = edits.inner().clone();
-    tauri::async_runtime::spawn(watch(Some(app), all, edit, socket, base, initial));
+    tauri::async_runtime::spawn(watch(Some(app), all, edit, browser, base, initial));
     Ok(true)
 }
 type Stamp = (u64, u64, i64, i64, i64, i64);
@@ -211,18 +216,11 @@ async fn fingerprint(path: &Path) -> Res<Hash> {
     }
     Ok(hash.finalize().into())
 }
-async fn connect(socket: &str) -> Res<Remote> {
-    #[cfg(test)]
-    if socket == "local-fixture" {
-        return Ok(Remote::local().await);
-    }
-    Remote::connect(socket).await
-}
 async fn watch(
     app: Option<tauri::AppHandle>,
     all: Edits,
     edit: Edit,
-    socket: String,
+    browser: Browser,
     mut base: Hash,
     mut last: Stamp,
 ) {
@@ -241,15 +239,9 @@ async fn watch(
         let Some(current) = all.0.lock().unwrap().get(&edit.token).cloned() else {
             break;
         };
-        if let Some(app) = &app {
-            if files::socket(&app.state::<Sessions>(), edit.id).as_deref() != Ok(socket.as_str()) {
-                update(
-                    "offline",
-                    "Sesión cerrada. Los cambios posteriores quedan en la copia local.",
-                );
-                all.0.lock().unwrap().remove(&edit.token);
-                break;
-            }
+        if browser.check().is_err() {
+            all.0.lock().unwrap().remove(&edit.token);
+            break;
         }
         if current.status == "error" {
             continue;
@@ -283,7 +275,7 @@ async fn watch(
             if hash == base {
                 return Ok(base);
             }
-            let remote = connect(&socket).await?;
+            let remote = browser.connect().await?;
             remote
                 .upload(&edit.local, &edit.path, Some((base, hash)))
                 .await
@@ -313,7 +305,7 @@ mod tests {
         let local = tmp.join("local.txt");
         let path = original.to_str().unwrap().to_string();
         fs::write(&original, "original").unwrap();
-        let remote = Remote::local().await;
+        let remote = remote::Remote::local().await;
         let base = remote.download(&path, &local, false).await.unwrap();
         let initial = stamp(&local).unwrap();
         let all = Edits::default();
@@ -333,7 +325,7 @@ mod tests {
             None,
             all.clone(),
             edit,
-            "local-fixture".into(),
+            Browser::new("test".into(), "local-fixture".into()),
             base,
             initial,
         ));

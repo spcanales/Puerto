@@ -1,32 +1,79 @@
 use super::*;
-use crate::remote::{join, leaf, Entry, Listing, Remote};
+use crate::remote::{join, leaf, Browser, Entry, Listing, Remote};
 use std::path::Path;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
-pub fn socket(state: &Sessions, id: u32) -> Res<String> {
+#[tauri::command]
+pub fn open_files(
+    state: State<Sessions>,
+    edits: State<editing::Edits>,
+    id: u32,
+    view: String,
+) -> Res<()> {
+    let mut map = state.0.lock().map_err(err)?;
+    let session = map
+        .get_mut(&id)
+        .filter(|s| !s.closing)
+        .ok_or("Sesión no disponible.")?;
+    let socket = session.socket.clone().ok_or("No hay una sesión SSH.")?;
+    if let Some(old) = session.browser.take() {
+        old.close();
+        edits.end(id);
+    }
+    session.browser = Some(Browser::new(view, socket));
+    Ok(())
+}
+pub fn browser(state: &Sessions, id: u32, view: &str) -> Res<Browser> {
     state
         .0
         .lock()
         .map_err(err)?
         .get(&id)
-        .and_then(|s| s.socket.clone())
-        .ok_or("Se cerró la sesión SSH.".into())
+        .filter(|s| !s.closing)
+        .and_then(|s| s.browser.as_ref())
+        .filter(|b| b.token == view)
+        .cloned()
+        .ok_or("Se cerró el explorador SFTP.".into())
 }
 #[tauri::command]
-pub async fn list(state: State<'_, Sessions>, id: u32, path: String) -> Res<Listing> {
-    Remote::connect(&socket(&state, id)?)
+pub async fn close_files(
+    state: State<'_, Sessions>,
+    edits: State<'_, editing::Edits>,
+    id: u32,
+    view: String,
+) -> Res<()> {
+    let browser = {
+        let mut map = state.0.lock().map_err(err)?;
+        let Some(session) = map.get_mut(&id) else {
+            return Ok(());
+        };
+        if session.browser.as_ref().is_none_or(|b| b.token != view) {
+            return Ok(());
+        }
+        let browser = session.browser.as_ref().unwrap().clone();
+        browser.cancel();
+        edits.end(id);
+        browser
+    };
+    tauri::async_runtime::spawn_blocking(move || browser.close())
+        .await
+        .map_err(err)
+}
+#[tauri::command]
+pub async fn list(state: State<'_, Sessions>, id: u32, view: String, path: String) -> Res<Listing> {
+    browser(&state, id, &view)?
+        .connect()
         .await?
         .scan(&path)
         .await
 }
-
 #[derive(Serialize, Default, Debug)]
 pub struct Report {
     done: usize,
     errors: Vec<String>,
 }
 impl Report {
-    fn record(&mut self, name: &str, result: Res<()>) {
+    pub fn record(&mut self, name: &str, result: Res<()>) {
         match result {
             Ok(()) => self.done += 1,
             Err(e) => self.errors.push(format!("{name} · {e}")),
@@ -49,15 +96,21 @@ pub async fn upload(
     app: tauri::AppHandle,
     state: State<'_, Sessions>,
     id: u32,
+    view: String,
     dir: String,
     paths: Vec<String>,
+    folders: bool,
+    progress: Channel<transfer::Update>,
 ) -> Res<Report> {
-    let socket = socket(&state, id)?;
+    let browser = browser(&state, id, &view)?;
     let paths = if paths.is_empty() {
-        app.dialog()
-            .file()
-            .set_title("Subir por SFTP")
-            .blocking_pick_files()
+        let picker = app.dialog().file().set_title("Subir por SFTP");
+        let selected = if folders {
+            picker.blocking_pick_folders()
+        } else {
+            picker.blocking_pick_files()
+        };
+        selected
             .unwrap_or_default()
             .into_iter()
             .map(|p| p.into_path().map_err(err))
@@ -65,50 +118,36 @@ pub async fn upload(
     } else {
         paths.into_iter().map(PathBuf::from).collect()
     };
-    let mut report = Report::default();
     if paths.is_empty() {
-        return Ok(report);
+        return Ok(Report::default());
     }
-    let mut pairs = vec![];
-    for local in &paths {
-        let name = local
-            .file_name()
-            .and_then(|v| v.to_str())
-            .ok_or("Nombre no válido.")?;
-        let dest = join(&dir, name)?;
-        if app.state::<editing::Edits>().active(id, &dest) {
+    let scan = browser.clone();
+    let parent = dir.clone();
+    let plan =
+        tauri::async_runtime::spawn_blocking(move || transfer::Plan::read(&scan, &parent, paths))
+            .await
+            .map_err(err)??;
+    let edits = app.state::<editing::Edits>();
+    for root in &plan.roots {
+        if edits.active(id, root) {
             return Err(format!(
-                "{name} está en edición. Finaliza la sincronización antes de reemplazarlo."
+                "Hay una edición activa en {root}. Finalízala antes de subir."
             ));
         }
-        pairs.push((local, dest));
     }
-    if !confirm(
-        &app,
-        "Subir por SFTP",
-        format!(
-            "¿Subir a {dir}? Se reemplazarán los archivos con el mismo nombre.\n\n{}",
-            paths
-                .iter()
-                .map(|p| p.display().to_string())
-                .collect::<Vec<_>>()
-                .join("\n")
-        ),
-        "Subir",
-    ) {
-        return Ok(report);
+    browser.check()?;
+    if !confirm(&app, "Subir por SFTP", plan.message(&dir), "Subir") {
+        return Ok(Report::default());
     }
-    let remote = Remote::connect(&socket).await?;
-    for (local, dest) in pairs {
-        report.record(&dest, remote.upload(local, &dest, None).await.map(|_| ()))
-    }
-    Ok(report)
+    let remote = browser.connect().await?;
+    Ok(plan.send(&remote, Some(progress), &edits, id).await)
 }
 #[tauri::command]
 pub async fn name_item(
     state: State<'_, Sessions>,
     edits: State<'_, editing::Edits>,
     id: u32,
+    view: String,
     dir: String,
     item: Option<Entry>,
     name: String,
@@ -116,7 +155,8 @@ pub async fn name_item(
     if let Some(source) = &item {
         ensure_idle(&edits, id, &dir, source)?;
     }
-    Remote::connect(&socket(&state, id)?)
+    browser(&state, id, &view)?
+        .connect()
         .await?
         .name_item(&dir, item.as_ref(), &name)
         .await
@@ -181,8 +221,7 @@ fn publish_dir(tmp: &Path, dest: &Path) -> Res<()> {
     }
     Ok(())
 }
-async fn download_dir(remote: &Remote, dir: &str, item: &Entry, dest: &Path) -> Res<usize> {
-    let nodes = snapshot(remote, dir, item).await?;
+async fn download_dir(remote: &Remote, nodes: &[Node], dest: &Path) -> Res<usize> {
     let root = nodes[0].path()?;
     let tmp = dest.with_file_name(format!(".puerto-{}.part", Uuid::new_v4()));
     fs::DirBuilder::new()
@@ -196,7 +235,9 @@ async fn download_dir(remote: &Remote, dir: &str, item: &Entry, dest: &Path) -> 
                 skipped += 1;
                 continue;
             }
+            remote.check()?;
             let path = node.path()?;
+            remote.progress.begin(&path);
             let rel = Path::new(&path).strip_prefix(&root).map_err(err)?;
             let local = tmp.join(rel);
             if node.entry.dir {
@@ -212,7 +253,9 @@ async fn download_dir(remote: &Remote, dir: &str, item: &Entry, dest: &Path) -> 
                     .await
                     .map_err(|e| format!("{path} · {e}"))?;
             }
+            remote.progress.finish();
         }
+        remote.check()?;
         publish_dir(&tmp, dest)?;
         Ok(skipped)
     }
@@ -223,6 +266,7 @@ async fn download_dir(remote: &Remote, dir: &str, item: &Entry, dest: &Path) -> 
     result
 }
 
+#[cfg(test)]
 async fn download_into(
     remote: &Remote,
     dir: &str,
@@ -230,20 +274,61 @@ async fn download_into(
     dest: &Path,
     single: bool,
 ) -> Report {
+    download_batch(remote, dir, items, dest, single, None).await
+}
+async fn download_batch(
+    remote: &Remote,
+    dir: &str,
+    items: &[Entry],
+    dest: &Path,
+    single: bool,
+    tx: Option<Channel<transfer::Update>>,
+) -> Report {
     let mut report = Report::default();
+    let mut plans = vec![];
+    let mut bytes = 0u64;
+    let mut count = 0;
     for item in items {
+        if remote.check().is_err() {
+            return report;
+        }
+        let local = if single {
+            dest.to_owned()
+        } else {
+            dest.join(&item.name)
+        };
+        if !single && local.symlink_metadata().is_ok() {
+            report.record(
+                &item.name,
+                Err("Ya existe en la carpeta local. Se omitió.".into()),
+            );
+            continue;
+        }
+        match snapshot(remote, dir, item).await {
+            Ok(nodes) => {
+                for node in &nodes {
+                    if !node.entry.link {
+                        count += 1;
+                        if !node.entry.dir {
+                            bytes = bytes.saturating_add(node.entry.bytes);
+                        }
+                    }
+                }
+                plans.push((item, local, nodes))
+            }
+            Err(e) => report.record(&item.name, Err(e)),
+        }
+    }
+    remote.progress.start(tx, bytes, count);
+    for (item, local, nodes) in plans {
+        if remote.check().is_err() {
+            break;
+        }
         let result = async {
             let path = join(dir, &item.name)?;
-            let local = if single {
-                dest.to_owned()
-            } else {
-                dest.join(&item.name)
-            };
-            if !single && local.symlink_metadata().is_ok() {
-                return Err("Ya existe en la carpeta local. Se omitió.".into());
-            }
+            remote.progress.begin(&path);
             if item.dir {
-                let skipped = download_dir(remote, dir, item, &local).await?;
+                let skipped = download_dir(remote, &nodes, &local).await?;
                 if skipped > 0 {
                     report.errors.push(format!(
                         "{} · Se omitieron {skipped} enlaces simbólicos.",
@@ -255,6 +340,7 @@ async fn download_into(
                 remote.check_entry(&path, item).await?;
                 remote.download(&path, &local, single).await?;
             }
+            remote.progress.finish();
             Ok(())
         }
         .await;
@@ -267,10 +353,12 @@ pub async fn download(
     app: tauri::AppHandle,
     state: State<'_, Sessions>,
     id: u32,
+    view: String,
     dir: String,
     items: Vec<Entry>,
+    progress: Channel<transfer::Update>,
 ) -> Res<Report> {
-    let socket = socket(&state, id)?;
+    let browser = browser(&state, id, &view)?;
     if items.is_empty() {
         return Ok(Report::default());
     }
@@ -296,8 +384,8 @@ pub async fn download(
         return Ok(Report::default());
     };
     let dest = file.into_path().map_err(err)?;
-    let remote = Remote::connect(&socket).await?;
-    Ok(download_into(&remote, &dir, &items, &dest, single).await)
+    let remote = browser.connect().await?;
+    Ok(download_batch(&remote, &dir, &items, &dest, single, Some(progress)).await)
 }
 
 async fn delete_snapshot(remote: &Remote, nodes: &[Node]) -> Res<()> {
@@ -318,6 +406,7 @@ pub async fn delete_files(
     state: State<'_, Sessions>,
     edits: State<'_, editing::Edits>,
     id: u32,
+    view: String,
     dir: String,
     items: Vec<Entry>,
 ) -> Res<Report> {
@@ -325,7 +414,7 @@ pub async fn delete_files(
     if items.is_empty() {
         return Ok(report);
     }
-    let remote = Remote::connect(&socket(&state, id)?).await?;
+    let remote = browser(&state, id, &view)?.connect().await?;
     let mut plans = Vec::new();
     for item in &items {
         ensure_idle(&edits, id, &dir, item)?;
@@ -359,6 +448,7 @@ pub async fn delete_files(
             message.push_str(&format!("\nEnlaces: {links}. Se conservarán sus destinos."));
         }
     }
+    remote.check()?;
     if !confirm(
         &app,
         "Eliminar del servidor",
@@ -520,7 +610,7 @@ mod tests {
         let plan = snapshot(&remote, dir, &f).await.unwrap();
         assert_eq!(plan.len(), 3);
         let local = root.join("copia");
-        assert_eq!(download_dir(&remote, dir, &f, &local).await.unwrap(), 2);
+        assert_eq!(download_dir(&remote, &plan, &local).await.unwrap(), 2);
         assert_eq!(fs::read_dir(local).unwrap().count(), 0);
         delete_snapshot(&remote, &plan).await.unwrap();
         assert!(!root.join("carpeta").exists());
@@ -582,5 +672,80 @@ mod tests {
             .iter()
             .any(|e| e.name == name));
         fs::remove_dir_all(dest).unwrap();
+    }
+    async fn folder_upload(view: Browser, dir: &str, remote: &Remote) {
+        let name = Uuid::new_v4().to_string();
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let source = root.join(&name);
+        let dest = root.join("bajada");
+        fs::create_dir_all(source.join("sub con espacio/vacia")).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        let large = vec![67u8; 1024 * 1024 + 33];
+        fs::write(source.join("sub con espacio/.oculto"), &large).unwrap();
+        fs::write(source.join("cero"), []).unwrap();
+        let single = root.join(format!("suelto-{name}.txt"));
+        fs::write(&single, b"dos").unwrap();
+        std::os::unix::fs::symlink(&root, source.join("ciclo")).unwrap();
+        let plan = transfer::Plan::read(&view, dir, vec![source.clone(), single.clone()]).unwrap();
+        assert_eq!(
+            (plan.folders, plan.files, plan.bytes),
+            (3, 3, large.len() as u64 + 3)
+        );
+        let result = plan.send(remote, None, &Default::default(), 42).await;
+        assert_eq!(result.done, 6, "{result:?}");
+        let p = remote.progress.current();
+        assert_eq!(
+            (p.bytes, p.total, p.completed, p.count),
+            (plan.bytes, plan.bytes, 6, 6)
+        );
+        let items = [
+            entry(remote, dir, &name).await,
+            entry(remote, dir, single.file_name().unwrap().to_str().unwrap()).await,
+        ];
+        let result = download_into(remote, dir, &items, &dest, false).await;
+        assert_eq!(result.done, 2, "{result:?}");
+        let p = remote.progress.current();
+        assert_eq!(
+            (p.bytes, p.total, p.completed, p.count),
+            (plan.bytes, plan.bytes, 6, 6)
+        );
+        let copy = dest.join(&name);
+        assert!(copy.join("sub con espacio/vacia").is_dir());
+        assert!(!copy.join("ciclo").exists());
+        assert_eq!(
+            fs::read(copy.join("sub con espacio/.oculto")).unwrap(),
+            large
+        );
+        assert!(copy.join("cero").is_file());
+        for f in items {
+            delete_snapshot(remote, &snapshot(remote, dir, &f).await.unwrap())
+                .await
+                .unwrap();
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[tokio::test]
+    async fn upload_download_with_progress() {
+        let target = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&target).unwrap();
+        let view = Browser::new("test".into(), "local-fixture".into());
+        let remote = view.connect().await.unwrap();
+        folder_upload(
+            view,
+            target.canonicalize().unwrap().to_str().unwrap(),
+            &remote,
+        )
+        .await;
+        fs::remove_dir(target).unwrap();
+    }
+    #[tokio::test]
+    #[ignore = "Necesita el servidor temporal de tests/sftp_local.py"]
+    async fn local_ssh_channel_upload_folder() {
+        let view = Browser::new("test".into(), std::env::var("PUERTO_SFTP_FIXTURE").unwrap());
+        let remote = view.connect().await.unwrap();
+        let dir = remote.scan(".").await.unwrap().path;
+        folder_upload(view.clone(), &dir, &remote).await;
+        view.close();
+        assert!(remote.scan(".").await.is_err());
     }
 }

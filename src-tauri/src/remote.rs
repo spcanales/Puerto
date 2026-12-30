@@ -7,11 +7,14 @@ use russh_sftp::{
     protocol::{FileAttributes as Attr, OpenFlags, Packet, StatusCode},
 };
 use sha2::{Digest, Sha256};
-use std::{path::Path, process::Stdio};
+use std::{
+    path::Path,
+    process::{Child, Command, Stdio},
+};
 use tokio::{
     fs::File,
     io::{AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    process::{Child, Command},
+    process::{ChildStdin, ChildStdout},
 };
 const BLOCK: usize = 32768;
 pub type Hash = [u8; 32];
@@ -63,16 +66,53 @@ fn explain(e: Error) -> String {
         other => other.to_string(),
     }
 }
-pub struct Remote {
-    client: RawSftpSession,
-    atomic: bool,
-    _child: Child,
+#[derive(Clone)]
+pub struct Browser {
+    pub token: String,
+    socket: String,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
+    children: Arc<Mutex<HashMap<u32, Child>>>,
 }
-impl Remote {
-    pub fn can_replace(&self) -> bool {
-        self.atomic
+impl Browser {
+    pub fn new(token: String, socket: String) -> Self {
+        Self {
+            token,
+            socket,
+            cancelled: Default::default(),
+            children: Default::default(),
+        }
     }
-    pub async fn connect(socket: &str) -> Res<Self> {
+    pub fn check(&self) -> Res<()> {
+        if self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            Err("Se cerró el explorador SFTP.".into())
+        } else {
+            Ok(())
+        }
+    }
+    pub fn cancel(&self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+    pub fn close(&self) {
+        self.cancel();
+        // Allow an interrupted transfer to unlink its staging file first.
+        for _ in 0..25 {
+            if self.children.lock().unwrap().is_empty() {
+                return;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        for (_, child) in self.children.lock().unwrap().drain() {
+            reap(child);
+        }
+    }
+    pub async fn connect(&self) -> Res<Remote> {
+        self.check()?;
+        #[cfg(test)]
+        if self.socket == "local-fixture" {
+            return Remote::start(Command::new("/usr/libexec/sftp-server"), self.clone()).await;
+        }
+        let socket = &self.socket;
         if !Path::new(socket).exists() {
             return Err("Termina de iniciar sesión SSH y pulsa Actualizar.".into());
         }
@@ -91,38 +131,112 @@ impl Remote {
             "localhost",
             "sftp",
         ]);
-        Self::start(cmd).await
+        Remote::start(cmd, self.clone()).await
+    }
+}
+fn reap(mut child: Child) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    // Keep ownership until wait has consumed the exit status, even if the
+    // Tokio runtime or the webview is already shutting down.
+    let _ = child.kill();
+    while let Err(e) = child.wait() {
+        if e.kind() != std::io::ErrorKind::Interrupted {
+            break;
+        }
+    }
+}
+struct Process {
+    view: Browser,
+    pid: u32,
+}
+impl Drop for Process {
+    fn drop(&mut self) {
+        let mut children = self.view.children.lock().unwrap();
+        if let Some(child) = children.remove(&self.pid) {
+            reap(child);
+        }
+    }
+}
+pub struct Remote {
+    client: RawSftpSession,
+    atomic: bool,
+    process: Process,
+    pub progress: transfer::Progress,
+}
+impl Remote {
+    pub fn can_replace(&self) -> bool {
+        self.atomic
+    }
+    pub fn check(&self) -> Res<()> {
+        self.process.view.check()
+    }
+    #[cfg(test)]
+    pub async fn connect(socket: &str) -> Res<Self> {
+        Browser::new("test".into(), socket.into()).connect().await
     }
     #[cfg(test)]
     pub async fn local() -> Self {
-        Self::start(Command::new("/usr/libexec/sftp-server"))
-            .await
-            .unwrap()
+        Self::connect("local-fixture").await.unwrap()
     }
-    async fn start(mut cmd: Command) -> Res<Self> {
-        let mut child = cmd
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(err)?;
-        let client = RawSftpSession::new(tokio::io::join(
-            child.stdout.take().unwrap(),
-            child.stdin.take().unwrap(),
-        ));
+    async fn start(mut cmd: Command, view: Browser) -> Res<Self> {
+        let (process, stdout, stdin) = {
+            let mut children = view.children.lock().unwrap();
+            view.check()?;
+            let mut child = cmd
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(err)?;
+            let pid = child.id();
+            let stdout = child.stdout.take().unwrap();
+            let stdin = child.stdin.take().unwrap();
+            children.insert(pid, child);
+            (
+                Process {
+                    view: view.clone(),
+                    pid,
+                },
+                stdout,
+                stdin,
+            )
+        };
+        let io = tokio::io::join(
+            ChildStdout::from_std(stdout).map_err(err)?,
+            ChildStdin::from_std(stdin).map_err(err)?,
+        );
+        let client = RawSftpSession::new(io);
         client.set_timeout(30);
         let info = client
             .init()
             .await
             .map_err(|e| format!("No se pudo iniciar SFTP. {e}"))?;
+        view.check()?;
         Ok(Self {
             client,
             atomic: info.extensions.contains_key("posix-rename@openssh.com"),
-            _child: child,
+            process,
+            progress: Default::default(),
         })
     }
+    pub async fn ensure_folder(&self, path: &str) -> Res<()> {
+        self.check()?;
+        if let Some(attrs) = self.attrs(path).await? {
+            if !attrs.file_type().is_dir() {
+                return Err(format!("El destino {path} no es una carpeta normal."));
+            }
+        } else {
+            self.client
+                .mkdir(path, Attr::empty())
+                .await
+                .map_err(explain)?;
+        }
+        self.check_dir(path).await
+    }
     async fn canonical(&self, path: &str) -> Res<String> {
+        self.check()?;
         Ok(self
             .client
             .realpath(path)
@@ -161,6 +275,7 @@ impl Remote {
         let mut entries = vec![];
         let mut invalid = false;
         loop {
+            self.check()?;
             match self.client.readdir(&handle).await {
                 Ok(names) => {
                     if names.files.is_empty() {
@@ -201,6 +316,7 @@ impl Remote {
         })
     }
     async fn attrs(&self, path: &str) -> Res<Option<Attr>> {
+        self.check()?;
         match self.client.lstat(path).await {
             Ok(a) => Ok(Some(a.attrs)),
             Err(Error::Status(s)) if s.status_code == StatusCode::NoSuchFile => Ok(None),
@@ -278,6 +394,7 @@ impl Remote {
     }
     // Pipeline reads while preserving order, even for servers returning short packets.
     async fn read_block(&self, h: &str, start: u64, total: u64) -> Res<Vec<u8>> {
+        self.check()?;
         let count = (total - start).min(BLOCK as u64) as usize;
         let mut block = Vec::with_capacity(count);
         while block.len() < count {
@@ -311,7 +428,9 @@ impl Remote {
             while let Some(data) = blocks.next().await {
                 let data = data?;
                 hash.update(&data);
+                self.check()?;
                 out.write_all(&data).await.map_err(err)?;
+                self.progress.advance(data.len());
             }
             out.flush().await.map_err(err)?;
             let after = self.regular(remote).await?;
@@ -325,6 +444,7 @@ impl Remote {
         result
     }
     pub async fn download(&self, remote: &str, dest: &Path, overwrite: bool) -> Res<Hash> {
+        self.check()?;
         let tmp = dest.with_file_name(format!(".puerto-{}.part", Uuid::new_v4()));
         let mut file = File::options()
             .write(true)
@@ -336,6 +456,7 @@ impl Remote {
         let result = async {
             let hash = self.copy_to(remote, &mut file).await?;
             file.sync_all().await.map_err(err)?;
+            self.check()?;
             if overwrite {
                 tokio::fs::rename(&tmp, dest).await.map_err(err)?
             } else {
@@ -368,6 +489,7 @@ impl Remote {
         let mut buf = vec![0; BLOCK * 12];
         let mut hash = Sha256::new();
         loop {
+            self.check()?;
             let n = input.read(&mut buf).await.map_err(err)?;
             if n == 0 {
                 break;
@@ -380,6 +502,7 @@ impl Remote {
             .await
             .map_err(explain)?;
             offset += n as u64;
+            self.progress.advance(n);
         }
         if offset != meta.len() {
             return Err("El archivo local cambió durante la subida.".into());
@@ -392,6 +515,7 @@ impl Remote {
         remote: &str,
         expected: Option<(Hash, Hash)>,
     ) -> Res<Hash> {
+        self.check()?;
         let old = self.attrs(remote).await?;
         if old.as_ref().is_some_and(|a| !a.file_type().is_file()) {
             return Err("El destino es una carpeta o un enlace.".into());
@@ -422,6 +546,7 @@ impl Remote {
             let sent = self.upload_blocks(&h, local).await;
             self.client.close(&h).await.map_err(explain)?;
             let sent = sent?;
+            self.check()?;
             if let Some((base, local_hash)) = expected {
                 if sent != local_hash {
                     return Err("El editor volvió a guardar. Reintenta la sincronización.".into());
@@ -511,4 +636,30 @@ async fn local_ssh_channel() {
     assert!(remote.attrs(&target).await.unwrap().is_none());
     fs::remove_file(other).unwrap();
     fs::remove_file(local).unwrap();
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn browser_close_reaps_all_channels() {
+    let view = Browser::new("panel".into(), "local-fixture".into());
+    let a = view.connect().await.unwrap();
+    let b = view.connect().await.unwrap();
+    let pids = [a.process.pid, b.process.pid];
+    drop(a);
+    assert_eq!(view.children.lock().unwrap().len(), 1);
+    view.close();
+    assert!(view.children.lock().unwrap().is_empty());
+    assert!(view.connect().await.is_err());
+    assert!(b.scan(".").await.is_err());
+    for pid in pids {
+        assert_eq!(
+            unsafe { libc::waitpid(pid as i32, std::ptr::null_mut(), libc::WNOHANG) },
+            -1
+        );
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ECHILD)
+        );
+        assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
+    }
 }

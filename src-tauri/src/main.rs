@@ -2,9 +2,12 @@ mod askpass;
 mod credentials;
 mod editing;
 mod files;
+mod lifecycle;
 mod remote;
+mod transfer;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use lifecycle::{ControlDir, Session, Sessions};
+use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -151,21 +154,6 @@ fn store(db: State<Db>, items: Vec<Profile>) -> Res<()> {
     let mut con = db.0.lock().map_err(err)?;
     persist(&mut con, items)
 }
-struct Session {
-    master: Box<dyn MasterPty + Send>,
-    writer: std::sync::mpsc::SyncSender<Vec<u8>>,
-    killer: Box<dyn ChildKiller + Send + Sync>,
-    socket: Option<String>,
-}
-#[derive(Clone, Default)]
-struct Sessions(Arc<Mutex<HashMap<u32, Session>>>);
-impl Sessions {
-    fn stop(&self, id: u32) {
-        if let Some(mut session) = self.0.lock().unwrap().remove(&id) {
-            let _ = session.killer.kill();
-        }
-    }
-}
 fn size(cols: u16, rows: u16) -> PtySize {
     PtySize {
         cols: cols.clamp(2, 1000),
@@ -189,6 +177,7 @@ async fn start(
     let home = std::env::var("HOME").map_err(err)?;
     let pair = native_pty_system().openpty(size(cols, rows)).map_err(err)?;
     let mut socket = None;
+    let mut control = None;
     let mut broker = None;
     let mut cmd = if let Some(p) = profile {
         p.validate()?;
@@ -202,6 +191,7 @@ async fn start(
             .create(&dir)
             .map_err(err)?;
         let path = format!("{dir}/s");
+        control = Some(ControlDir(dir));
         let mut c = CommandBuilder::new("/usr/bin/ssh");
         if let Some(secret) = value {
             broker = Some(askpass::Broker::prepare(
@@ -228,21 +218,29 @@ async fn start(
     }
     let mut reader = pair.master.try_clone_reader().map_err(err)?;
     let mut writer = pair.master.take_writer().map_err(err)?;
-    let mut child = pair.slave.spawn_command(cmd).map_err(err)?;
+    let mut registry = sessions.0.lock().map_err(err)?;
+    if sessions.shutting_down() || registry.contains_key(&id) {
+        return Err("Sesión no disponible.".into());
+    }
+    let child = pair.slave.spawn_command(cmd).map_err(err)?;
     drop(pair.slave);
     if let (Some(b), Some(pid)) = (broker, child.process_id()) {
         b.serve(pid)
     }
     let (sender, receiver) = std::sync::mpsc::sync_channel::<Vec<u8>>(256);
-    sessions.0.lock().map_err(err)?.insert(
+    let (stop, stopped) = std::sync::mpsc::channel();
+    registry.insert(
         id,
         Session {
             master: pair.master,
             writer: sender,
-            killer: child.clone_killer(),
-            socket: socket.clone(),
+            stop,
+            closing: false,
+            browser: None,
+            socket,
         },
     );
+    drop(registry);
     thread::spawn(move || {
         for data in receiver {
             if writer.write_all(&data).is_err() {
@@ -250,14 +248,16 @@ async fn start(
             }
         }
     });
-    thread::spawn(move || {
+    let client = output.clone();
+    let owner = sessions.clone();
+    let reader_thread = thread::spawn(move || {
         let mut buf = [0; 16384];
         loop {
             match reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
-                    if output.send(STANDARD.encode(&buf[..n])).is_err() {
-                        sessions.stop(id);
+                    if client.send(STANDARD.encode(&buf[..n])).is_err() {
+                        owner.stop(id);
                         break;
                     }
                 }
@@ -265,13 +265,10 @@ async fn start(
                 Err(_) => break,
             }
         }
-        let code = child.wait().map(|s| s.exit_code()).unwrap_or(1);
-        sessions.0.lock().unwrap().remove(&id);
-        if let Some(s) = socket {
-            let _ = fs::remove_file(format!("{s}.auth"));
-            let _ = fs::remove_file(&s);
-            let _ = fs::remove_dir(PathBuf::from(s).parent().unwrap());
-        }
+    });
+    thread::spawn(move || {
+        let code = sessions.supervise(id, stopped, child, control);
+        let _ = reader_thread.join();
         let _ = output.send(format!("!{code}"));
     });
     Ok(())
@@ -372,6 +369,8 @@ fn main() {
             credentials::save_host,
             credentials::remove,
             identity,
+            files::open_files,
+            files::close_files,
             files::list,
             files::name_item,
             files::upload,
@@ -384,10 +383,17 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("Puerto")
         .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
-                for (_, mut s) in app.state::<Sessions>().0.lock().unwrap().drain() {
-                    let _ = s.killer.kill();
-                }
+            if matches!(
+                event,
+                tauri::RunEvent::ExitRequested { .. }
+                    | tauri::RunEvent::Exit
+                    | tauri::RunEvent::WindowEvent {
+                        event: tauri::WindowEvent::CloseRequested { .. }
+                            | tauri::WindowEvent::Destroyed,
+                        ..
+                    }
+            ) {
+                app.state::<Sessions>().shutdown();
             }
         });
 }
