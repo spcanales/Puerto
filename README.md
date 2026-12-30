@@ -4,6 +4,10 @@ Puerto es una terminal para macOS en Apple Silicon. Permite abrir sesiones local
 
 El proyecto toma como base [Electerm](https://github.com/electerm/electerm) y reutiliza sus temas y su importador de marcadores bajo la [licencia MIT de Electerm](licenses/Electerm.txt).
 
+![Puerto con perfiles agrupados, pestañas y dos paneles SSH que muestran el estado de los servicios y las pruebas del proyecto](puerto-terminal.jpg)
+
+*Con ⌘D puedes consultar los servicios y ejecutar pruebas en paralelo. Las capturas usan perfiles y datos de ejemplo.*
+
 ## Uso
 
 - **⌘T** abre zsh con tu configuración de inicio. Usa Tab para completar y las flechas para recorrer el historial de la shell.
@@ -14,6 +18,8 @@ El proyecto toma como base [Electerm](https://github.com/electerm/electerm) y re
 - **Túnel local SSH** redirige un puerto de 127.0.0.1 a un destino accesible desde el servidor mientras esté abierta la sesión.
 
 ## Archivos SFTP
+
+![Explorador SFTP junto a la terminal de Puerto, con una subida al 41 % y una descarga al 75 %](puerto-archivos.jpg)
 
 - Arrastra carpetas y archivos juntos desde Finder al explorador de Puerto. También puedes usar **Subir carpeta** o **Subir archivos**. Revisa la ruta y el recuento antes de confirmar la subida. Se incluyen los archivos ocultos y las carpetas vacías. Se omiten los enlaces simbólicos y los archivos especiales. Las carpetas existentes se combinan y se reemplazan los archivos con el mismo nombre. Los demás archivos del servidor se conservan.
 - Durante la preparación, Puerto calcula el tamaño total. La barra muestra el nombre actual, el porcentaje por bytes, los bytes transferidos y los elementos completados. El recuento incluye las carpetas. En una selección sin datos, el porcentaje se calcula por elementos. La barra llega al 100 % al confirmar el último elemento.
