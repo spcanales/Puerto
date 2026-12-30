@@ -69,6 +69,7 @@ fn explain(e: Error) -> String {
 #[derive(Clone)]
 pub struct Browser {
     pub token: String,
+    pub transfers: transfer::Transfers,
     socket: String,
     cancelled: Arc<std::sync::atomic::AtomicBool>,
     children: Arc<Mutex<HashMap<u32, Child>>>,
@@ -78,6 +79,7 @@ impl Browser {
         Self {
             token,
             socket,
+            transfers: Default::default(),
             cancelled: Default::default(),
             children: Default::default(),
         }
@@ -92,6 +94,7 @@ impl Browser {
     pub fn cancel(&self) {
         self.cancelled
             .store(true, std::sync::atomic::Ordering::Release);
+        self.transfers.cancel();
     }
     pub fn close(&self) {
         self.cancel();
@@ -164,13 +167,27 @@ pub struct Remote {
     atomic: bool,
     process: Process,
     pub progress: transfer::Progress,
+    control: Option<transfer::Control>,
 }
 impl Remote {
     pub fn can_replace(&self) -> bool {
         self.atomic
     }
-    pub fn check(&self) -> Res<()> {
-        self.process.view.check()
+    pub fn controlled(mut self, ticket: &transfer::Ticket) -> Self {
+        self.control = Some(ticket.control.clone());
+        self
+    }
+    pub fn cancelled(&self) -> bool {
+        self.control
+            .as_ref()
+            .is_some_and(transfer::Control::cancelled)
+    }
+    pub async fn checkpoint(&self) -> Res<()> {
+        self.process.view.check()?;
+        if let Some(control) = &self.control {
+            control.checkpoint().await?;
+        }
+        Ok(())
     }
     #[cfg(test)]
     pub async fn connect(socket: &str) -> Res<Self> {
@@ -218,16 +235,18 @@ impl Remote {
             client,
             atomic: info.extensions.contains_key("posix-rename@openssh.com"),
             process,
+            control: None,
             progress: Default::default(),
         })
     }
     pub async fn ensure_folder(&self, path: &str) -> Res<()> {
-        self.check()?;
+        self.checkpoint().await?;
         if let Some(attrs) = self.attrs(path).await? {
             if !attrs.file_type().is_dir() {
                 return Err(format!("El destino {path} no es una carpeta normal."));
             }
         } else {
+            self.checkpoint().await?;
             self.client
                 .mkdir(path, Attr::empty())
                 .await
@@ -236,7 +255,7 @@ impl Remote {
         self.check_dir(path).await
     }
     async fn canonical(&self, path: &str) -> Res<String> {
-        self.check()?;
+        self.checkpoint().await?;
         Ok(self
             .client
             .realpath(path)
@@ -275,7 +294,7 @@ impl Remote {
         let mut entries = vec![];
         let mut invalid = false;
         loop {
-            self.check()?;
+            self.checkpoint().await?;
             match self.client.readdir(&handle).await {
                 Ok(names) => {
                     if names.files.is_empty() {
@@ -316,7 +335,7 @@ impl Remote {
         })
     }
     async fn attrs(&self, path: &str) -> Res<Option<Attr>> {
-        self.check()?;
+        self.checkpoint().await?;
         match self.client.lstat(path).await {
             Ok(a) => Ok(Some(a.attrs)),
             Err(Error::Status(s)) if s.status_code == StatusCode::NoSuchFile => Ok(None),
@@ -365,6 +384,7 @@ impl Remote {
             // Standard SFTP v3 rename refuses existing destinations.
             self.client.rename(from, dest).await.map_err(explain)?;
         } else {
+            self.checkpoint().await?;
             self.client
                 .mkdir(dest, Attr::empty())
                 .await
@@ -394,7 +414,7 @@ impl Remote {
     }
     // Pipeline reads while preserving order, even for servers returning short packets.
     async fn read_block(&self, h: &str, start: u64, total: u64) -> Res<Vec<u8>> {
-        self.check()?;
+        self.checkpoint().await?;
         let count = (total - start).min(BLOCK as u64) as usize;
         let mut block = Vec::with_capacity(count);
         while block.len() < count {
@@ -425,10 +445,14 @@ impl Remote {
             let mut blocks = stream::iter((0..size).step_by(BLOCK))
                 .map(|offset| self.read_block(&h, offset, size))
                 .buffered(12);
-            while let Some(data) = blocks.next().await {
+            loop {
+                self.checkpoint().await?;
+                let Some(data) = blocks.next().await else {
+                    break;
+                };
                 let data = data?;
                 hash.update(&data);
-                self.check()?;
+                self.checkpoint().await?;
                 out.write_all(&data).await.map_err(err)?;
                 self.progress.advance(data.len());
             }
@@ -444,7 +468,7 @@ impl Remote {
         result
     }
     pub async fn download(&self, remote: &str, dest: &Path, overwrite: bool) -> Res<Hash> {
-        self.check()?;
+        self.checkpoint().await?;
         let tmp = dest.with_file_name(format!(".puerto-{}.part", Uuid::new_v4()));
         let mut file = File::options()
             .write(true)
@@ -456,7 +480,7 @@ impl Remote {
         let result = async {
             let hash = self.copy_to(remote, &mut file).await?;
             file.sync_all().await.map_err(err)?;
-            self.check()?;
+            self.checkpoint().await?;
             if overwrite {
                 tokio::fs::rename(&tmp, dest).await.map_err(err)?
             } else {
@@ -489,11 +513,12 @@ impl Remote {
         let mut buf = vec![0; BLOCK * 12];
         let mut hash = Sha256::new();
         loop {
-            self.check()?;
+            self.checkpoint().await?;
             let n = input.read(&mut buf).await.map_err(err)?;
             if n == 0 {
                 break;
             }
+            self.checkpoint().await?;
             hash.update(&buf[..n]);
             try_join_all(buf[..n].chunks(BLOCK).enumerate().map(|(i, part)| {
                 self.client
@@ -504,7 +529,14 @@ impl Remote {
             offset += n as u64;
             self.progress.advance(n);
         }
-        if offset != meta.len() {
+        let after = tokio::fs::symlink_metadata(local).await.map_err(err)?;
+        use std::os::unix::fs::MetadataExt;
+        if offset != meta.len()
+            || meta.dev() != after.dev()
+            || meta.ino() != after.ino()
+            || meta.len() != after.len()
+            || meta.modified().ok() != after.modified().ok()
+        {
             return Err("El archivo local cambió durante la subida.".into());
         }
         Ok(hash.finalize().into())
@@ -515,7 +547,7 @@ impl Remote {
         remote: &str,
         expected: Option<(Hash, Hash)>,
     ) -> Res<Hash> {
-        self.check()?;
+        self.checkpoint().await?;
         let old = self.attrs(remote).await?;
         if old.as_ref().is_some_and(|a| !a.file_type().is_file()) {
             return Err("El destino es una carpeta o un enlace.".into());
@@ -546,7 +578,7 @@ impl Remote {
             let sent = self.upload_blocks(&h, local).await;
             self.client.close(&h).await.map_err(explain)?;
             let sent = sent?;
-            self.check()?;
+            self.checkpoint().await?;
             if let Some((base, local_hash)) = expected {
                 if sent != local_hash {
                     return Err("El editor volvió a guardar. Reintenta la sincronización.".into());
@@ -571,6 +603,7 @@ impl Remote {
                     payload.extend_from_slice(&(s.len() as u32).to_be_bytes());
                     payload.extend_from_slice(s.as_bytes())
                 }
+                self.checkpoint().await?;
                 match self
                     .client
                     .extended("posix-rename@openssh.com", payload)

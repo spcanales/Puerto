@@ -373,6 +373,7 @@ fn main() {
             files::close_files,
             files::list,
             files::name_item,
+            files::transfer_action,
             files::upload,
             files::download,
             files::delete_files,

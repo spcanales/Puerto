@@ -67,8 +67,22 @@ pub async fn list(state: State<'_, Sessions>, id: u32, view: String, path: Strin
         .scan(&path)
         .await
 }
+#[tauri::command]
+pub fn transfer_action(
+    state: State<Sessions>,
+    id: u32,
+    view: String,
+    transfer_id: String,
+    action: String,
+) -> Res<()> {
+    browser(&state, id, &view)?
+        .transfers
+        .action(&transfer_id, &action)
+}
+
 #[derive(Serialize, Default, Debug)]
 pub struct Report {
+    pub cancelled: bool,
     done: usize,
     errors: Vec<String>,
 }
@@ -100,6 +114,7 @@ pub async fn upload(
     dir: String,
     paths: Vec<String>,
     folders: bool,
+    transfer_id: String,
     progress: Channel<transfer::Update>,
 ) -> Res<Report> {
     let browser = browser(&state, id, &view)?;
@@ -121,12 +136,30 @@ pub async fn upload(
     if paths.is_empty() {
         return Ok(Report::default());
     }
+    let ticket = browser.transfers.start(transfer_id)?;
+    let control = ticket.control.clone();
+    progress.send(Default::default()).map_err(err)?;
     let scan = browser.clone();
     let parent = dir.clone();
-    let plan =
-        tauri::async_runtime::spawn_blocking(move || transfer::Plan::read(&scan, &parent, paths))
-            .await
-            .map_err(err)??;
+    let plan = tauri::async_runtime::spawn_blocking(move || {
+        transfer::Plan::read(
+            || {
+                scan.check()?;
+                control.scan_checkpoint()
+            },
+            &parent,
+            paths,
+        )
+    })
+    .await
+    .map_err(err)?;
+    if ticket.control.checkpoint().await.is_err() {
+        return Ok(Report {
+            cancelled: true,
+            ..Default::default()
+        });
+    }
+    let plan = plan?;
     let edits = app.state::<editing::Edits>();
     for root in &plan.roots {
         if edits.active(id, root) {
@@ -139,7 +172,7 @@ pub async fn upload(
     if !confirm(&app, "Subir por SFTP", plan.message(&dir), "Subir") {
         return Ok(Report::default());
     }
-    let remote = browser.connect().await?;
+    let remote = browser.connect().await?.controlled(&ticket);
     Ok(plan.send(&remote, Some(progress), &edits, id).await)
 }
 #[tauri::command]
@@ -196,6 +229,7 @@ async fn snapshot(remote: &Remote, dir: &str, item: &Entry) -> Res<Vec<Node>> {
     }];
     let mut i = 0;
     while i < nodes.len() {
+        remote.checkpoint().await?;
         if nodes[i].entry.dir {
             let parent = nodes[i].path()?;
             for entry in remote.children(&parent).await? {
@@ -235,7 +269,7 @@ async fn download_dir(remote: &Remote, nodes: &[Node], dest: &Path) -> Res<usize
                 skipped += 1;
                 continue;
             }
-            remote.check()?;
+            remote.checkpoint().await?;
             let path = node.path()?;
             remote.progress.begin(&path);
             let rel = Path::new(&path).strip_prefix(&root).map_err(err)?;
@@ -255,7 +289,7 @@ async fn download_dir(remote: &Remote, nodes: &[Node], dest: &Path) -> Res<usize
             }
             remote.progress.finish();
         }
-        remote.check()?;
+        remote.checkpoint().await?;
         publish_dir(&tmp, dest)?;
         Ok(skipped)
     }
@@ -289,7 +323,8 @@ async fn download_batch(
     let mut bytes = 0u64;
     let mut count = 0;
     for item in items {
-        if remote.check().is_err() {
+        if remote.checkpoint().await.is_err() {
+            report.cancelled = true;
             return report;
         }
         let local = if single {
@@ -316,12 +351,17 @@ async fn download_batch(
                 }
                 plans.push((item, local, nodes))
             }
+            Err(_) if remote.cancelled() => {
+                report.cancelled = true;
+                return report;
+            }
             Err(e) => report.record(&item.name, Err(e)),
         }
     }
     remote.progress.start(tx, bytes, count);
     for (item, local, nodes) in plans {
-        if remote.check().is_err() {
+        if remote.checkpoint().await.is_err() {
+            report.cancelled = true;
             break;
         }
         let result = async {
@@ -344,6 +384,10 @@ async fn download_batch(
             Ok(())
         }
         .await;
+        if result.is_err() && remote.cancelled() {
+            report.cancelled = true;
+            break;
+        }
         report.record(&item.name, result);
     }
     report
@@ -356,6 +400,7 @@ pub async fn download(
     view: String,
     dir: String,
     items: Vec<Entry>,
+    transfer_id: String,
     progress: Channel<transfer::Update>,
 ) -> Res<Report> {
     let browser = browser(&state, id, &view)?;
@@ -384,7 +429,9 @@ pub async fn download(
         return Ok(Report::default());
     };
     let dest = file.into_path().map_err(err)?;
-    let remote = browser.connect().await?;
+    let ticket = browser.transfers.start(transfer_id)?;
+    progress.send(Default::default()).map_err(err)?;
+    let remote = browser.connect().await?.controlled(&ticket);
     Ok(download_batch(&remote, &dir, &items, &dest, single, Some(progress)).await)
 }
 
@@ -448,7 +495,7 @@ pub async fn delete_files(
             message.push_str(&format!("\nEnlaces: {links}. Se conservarán sus destinos."));
         }
     }
-    remote.check()?;
+    remote.checkpoint().await?;
     if !confirm(
         &app,
         "Eliminar del servidor",
@@ -686,7 +733,8 @@ mod tests {
         let single = root.join(format!("suelto-{name}.txt"));
         fs::write(&single, b"dos").unwrap();
         std::os::unix::fs::symlink(&root, source.join("ciclo")).unwrap();
-        let plan = transfer::Plan::read(&view, dir, vec![source.clone(), single.clone()]).unwrap();
+        let plan = transfer::Plan::read(|| view.check(), dir, vec![source.clone(), single.clone()])
+            .unwrap();
         assert_eq!(
             (plan.folders, plan.files, plan.bytes),
             (3, 3, large.len() as u64 + 3)
@@ -747,5 +795,78 @@ mod tests {
         folder_upload(view.clone(), &dir, &remote).await;
         view.close();
         assert!(remote.scan(".").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn cancel_folder_batches_and_reuse_browser() {
+        use tokio::time::{timeout, Duration};
+        let tmp = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir_all(tmp.join("source")).unwrap();
+        let tmp = tmp.canonicalize().unwrap();
+        let root = tmp.to_str().unwrap();
+        let dir = tmp.join("dest");
+        let source = tmp.join("source");
+        fs::create_dir(&dir).unwrap();
+        fs::write(source.join("child"), "content").unwrap();
+        fs::write(tmp.join("later"), "later").unwrap();
+        let view = Browser::new("test".into(), "local-fixture".into());
+        for upload in [false, true] {
+            let key = if upload { "up" } else { "down" };
+            let ticket = view.transfers.start(key.into()).unwrap();
+            let remote = view.connect().await.unwrap().controlled(&ticket);
+            let transfers = view.transfers.clone();
+            let signal = Arc::new(tokio::sync::Notify::new());
+            let paused = signal.clone();
+            let tx = Channel::new(move |v| {
+                if let tauri::ipc::InvokeResponseBody::Json(json) = v {
+                    let update: serde_json::Value = serde_json::from_str(&json).unwrap();
+                    let name = update["name"].as_str().unwrap();
+                    if name.ends_with(if upload { "/source" } else { "/child" }) {
+                        transfers.action(key, "pause").unwrap();
+                        signal.notify_one();
+                    }
+                }
+                Ok(())
+            });
+            let batch = async {
+                if upload {
+                    let plan = transfer::Plan::read(
+                        || view.check(),
+                        dir.to_str().unwrap(),
+                        vec![source.clone(), tmp.join("later")],
+                    )
+                    .unwrap();
+                    plan.send(&remote, Some(tx), &Default::default(), 5).await
+                } else {
+                    let items = [
+                        entry(&remote, root, "source").await,
+                        entry(&remote, root, "later").await,
+                    ];
+                    download_batch(&remote, root, &items, &dir, false, Some(tx)).await
+                }
+            };
+            tokio::pin!(batch);
+            tokio::select! {
+                _ = paused.notified() => {},
+                r = &mut batch => panic!("No hubo pausa: {r:?}"),
+                _ = tokio::time::sleep(Duration::from_secs(3)) => panic!("Sin progreso"),
+            }
+            assert!(timeout(Duration::from_millis(35), &mut batch)
+                .await
+                .is_err());
+            view.transfers.action(key, "cancel").unwrap();
+            let report = timeout(Duration::from_secs(2), batch).await.unwrap();
+            assert!(
+                report.cancelled && report.errors.is_empty() && report.done == 0,
+                "{report:?}"
+            );
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        }
+        let remote = view.connect().await.unwrap();
+        let item = entry(&remote, root, "source").await;
+        let result = download_into(&remote, root, &[item], &dir, false).await;
+        assert_eq!(result.done, 1);
+        assert_eq!(fs::read(dir.join("source/child")).unwrap(), b"content");
+        fs::remove_dir_all(tmp).unwrap();
     }
 }
