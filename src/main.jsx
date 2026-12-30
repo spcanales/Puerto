@@ -32,7 +32,8 @@ import { address, empty, fromElecterm } from './profiles'
 import logo from '../puerto.svg'
 import './style.css'
 import './files.css'
-let counter = 1
+let counter = 1,
+  browserCounter = 1
 const fresh = (profile = null) => ({ id: counter++, profile })
 const first = fresh()
 const label = (p) => p.profile?.name || 'Local'
@@ -51,7 +52,7 @@ function App() {
     [side, sidebar] = useState(true)
   const [editor, edit] = useState(null),
     [settings, prefs] = useState(false),
-    [sftp, browse] = useState(null)
+    [browsers, browse] = useState({})
   const [finder, find] = useState(false),
     [query, search] = useState(''),
     [match, hit] = useState(true),
@@ -68,6 +69,22 @@ function App() {
   const id = tab.active,
     pane = tab.panes.find((p) => p.id === id),
     profile = pane.profile
+  const sftp = browsers[id]
+  const closeBrowser = (n) =>
+    browse((old) => {
+      const updated = { ...old }
+      delete updated[n]
+      return updated
+    })
+  const toggleBrowser = () => {
+    if (sftp) {
+      sftp.requestClose?.()
+      return
+    }
+    if (codes[id] != null) return notify('La sesión SSH ha finalizado.')
+    const panel = { view: String(browserCounter++) }
+    browse((old) => ({ ...old, [id]: panel }))
+  }
   function notify(message) {
     setMsg(String(message))
     clearTimeout(timer.current)
@@ -90,7 +107,6 @@ function App() {
   useEffect(() => {
     find(false)
     search('')
-    browse(null)
     strip.current
       ?.querySelector('.active')
       ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
@@ -123,6 +139,7 @@ function App() {
     patch(tab, { panes: [...tab.panes, next], active: next.id })
   }
   function close(t, which) {
+    for (const p of t.panes) if (!which || which === p.id) closeBrowser(p.id)
     const rest = t.panes.filter((p) => p.id !== which)
     if (which && rest.length) {
       patch(t, { panes: rest, active: rest[0].id })
@@ -139,6 +156,7 @@ function App() {
     setTabs(left)
   }
   function reconnect(t, p) {
+    closeBrowser(p.id)
     const next = fresh(p.profile)
     patch(t, {
       panes: t.panes.map((x) => (x === p ? next : x)),
@@ -167,7 +185,7 @@ function App() {
       if (e.key === 'Escape') {
         if (settings || editor) closeModal()
         else if (finder) hideFind()
-        else if (sftp) browse(null)
+        else if (sftp) toggleBrowser()
         else return
         e.preventDefault()
         return
@@ -314,7 +332,7 @@ function App() {
           <Columns2 />
         </Icon>
         {profile && (
-          <Icon title="Archivos SFTP" onClick={() => browse(sftp ? null : id)}>
+          <Icon title="Archivos SFTP" onClick={toggleBrowser}>
             <FolderOpen />
           </Icon>
         )}
@@ -456,7 +474,10 @@ function App() {
                         onFocus={() => {
                           if (t.active !== p.id) patch(t, { active: p.id })
                         }}
-                        onExit={(n, c) => exit((o) => ({ ...o, [n]: c }))}
+                        onExit={(n, c) => {
+                          closeBrowser(n)
+                          exit((o) => ({ ...o, [n]: c }))
+                        }}
                         onSize={(n, s) => dimensions((o) => ({ ...o, [n]: s }))}
                         notify={notify}
                       />
@@ -497,14 +518,16 @@ function App() {
                 </div>
               )}
             </div>
-            {sftp === id && (
+            {Object.entries(browsers).map(([key, panel]) => (
               <Files
-                id={id}
-                key={id}
+                key={panel.view}
+                id={Number(key)}
+                panel={panel}
+                shown={Number(key) === id}
                 notify={notify}
-                close={() => browse(null)}
+                close={() => closeBrowser(Number(key))}
               />
-            )}
+            ))}
           </div>
           <div className="status">
             <i className={codes[id] != null ? 'off' : ''} />
@@ -517,7 +540,7 @@ function App() {
               </>
             )}
             {profile && (
-              <button onClick={() => browse(sftp ? null : id)}>
+              <button onClick={toggleBrowser}>
                 <FolderOpen />
                 SFTP
               </button>

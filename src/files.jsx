@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react'
-import { invoke } from '@tauri-apps/api/core'
+import { Channel, invoke } from '@tauri-apps/api/core'
+import { percentage, insidePanel } from './transfer'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { confirm } from '@tauri-apps/plugin-dialog'
@@ -25,6 +26,7 @@ import {
   RotateCw,
   FolderSearch,
   FolderPlus,
+  FolderUp,
   TextCursorInput,
 } from 'lucide-react'
 import { Icon } from './panels'
@@ -140,7 +142,43 @@ function NameDialog({ item, dir, close, save }) {
 }
 
 const locations = new Map()
-export function Files({ id, close, notify }) {
+function TransferBar({ job }) {
+  const value = percentage(job)
+  const Icon = job.upload ? Upload : Download
+  return (
+    <section className="transfer" role="status">
+      <div>
+        <Icon />
+        <strong>{job.upload ? 'Subiendo' : 'Descargando'}</strong>
+        <span className="grow" />
+        <b>{value} %</b>
+      </div>
+      <progress
+        aria-label={job.upload ? 'Progreso de subida' : 'Progreso de descarga'}
+        max={100}
+        value={value}
+      />
+      <div>
+        <span className="transfer-name" title={job.name}>
+          {job.name.split('/').pop() || 'Preparando…'}
+        </span>
+        <small>
+          {job.completed} de {job.count}
+        </small>
+      </div>
+      <small>
+        {size(job.bytes)} de {size(job.total)}
+      </small>
+    </section>
+  )
+}
+export function Files({ id, panel, shown, close, notify }) {
+  const { view } = panel
+  const disposed = useRef(false),
+    opening = useRef(null)
+  const [job, updateJob] = useState(null)
+  const request = (cmd, params) => invoke(cmd, { ...params, id, view })
+
   const [data, set] = useState({ path: locations.get(id) || '.', entries: [] })
   const [busy, wait] = useState(''),
     [error, fail] = useState(''),
@@ -175,7 +213,7 @@ export function Files({ id, close, notify }) {
   }
   const refreshEdits = async () => track(await invoke('edit_list', { id }))
   async function run(label, action) {
-    if (pending.current) return
+    if (pending.current || disposed.current) return
     pending.current = true
     showMenu(null)
     wait(label)
@@ -186,11 +224,23 @@ export function Files({ id, close, notify }) {
       fail(String(e))
     } finally {
       pending.current = false
+      updateJob(null)
       wait('')
     }
   }
   async function read(path, reset = true) {
-    const response = await invoke('list', { id, path })
+    if (!opening.current) {
+      opening.current = request('open_files', {})
+      try {
+        await opening.current
+      } catch (e) {
+        opening.current = null
+        throw e
+      }
+    }
+    if (disposed.current) return
+    const response = await request('list', { path })
+    if (disposed.current) return
     if (!reset && response.path !== latest.current) return
     latest.current = response.path
     locations.set(id, response.path)
@@ -206,7 +256,7 @@ export function Files({ id, close, notify }) {
   }
   async function saveName(name) {
     const { item } = naming
-    await invoke('name_item', { id, dir: data.path, item, name })
+    await request('name_item', { dir: data.path, item, name })
     showName(null)
     if (name.startsWith('.')) toggle(true)
     notify(item ? 'Nombre actualizado' : 'Carpeta creada')
@@ -222,6 +272,7 @@ export function Files({ id, close, notify }) {
     })
   }
   const report = async (result, verb, reload) => {
+    if (disposed.current) return
     if (result.done)
       notify(
         verb +
@@ -232,30 +283,35 @@ export function Files({ id, close, notify }) {
     if (reload && (result.done || result.errors.length)) await read(data.path)
     if (result.errors.length) fail(result.errors.join('\n'))
   }
-  const upload = (paths = []) =>
-    run('Subiendo…', async () =>
-      report(
-        await invoke('upload', { id, dir: data.path, paths }),
-        'Subida completada',
-        true,
-      ),
-    )
-  const download = (items) =>
-    run('Descargando ' + items.length + '…', async () =>
-      report(
-        await invoke('download', {
-          id,
+  const transfer = (upload, params) =>
+    run(upload ? 'Preparando subida…' : 'Preparando descarga…', async () => {
+      const progress = new Channel()
+      let active = true
+      progress.onmessage = (value) => {
+        if (active && !disposed.current) updateJob({ ...value, upload })
+      }
+      try {
+        const result = await request(upload ? 'upload' : 'download', {
           dir: data.path,
-          items,
-        }),
-        'Descarga completada',
-        false,
-      ),
-    )
+          progress,
+          ...params,
+        })
+        await report(
+          result,
+          upload ? 'Subida completada' : 'Descarga completada',
+          upload,
+        )
+      } finally {
+        active = false
+      }
+    })
+  const upload = (paths = [], folders = false) =>
+    transfer(true, { paths, folders })
+  const download = (items) => transfer(false, { items })
   const remove = (items) =>
     run('Revisando selección y eliminando tras confirmar…', async () =>
       report(
-        await invoke('delete_files', { id, dir: data.path, items }),
+        await request('delete_files', { dir: data.path, items }),
         'Eliminados',
         true,
       ),
@@ -263,7 +319,7 @@ export function Files({ id, close, notify }) {
   const edit = (f, editor) =>
     run('Abriendo copia local…', async () => {
       if (
-        await invoke('edit_file', { id, dir: data.path, name: f.name, editor })
+        await request('edit_file', { dir: data.path, name: f.name, editor })
       ) {
         await refreshEdits()
         notify('Los cambios se subirán al guardar en la misma ruta.')
@@ -347,8 +403,12 @@ export function Files({ id, close, notify }) {
     if (mark.current) mark.current.indeterminate = count > 0 && !all
   }, [count, all])
   useEffect(() => {
-    open(data.path)
-    refreshEdits().catch(notify)
+    disposed.current = false
+    run('Conectando…', async () => {
+      if (disposed.current) return
+      await read(data.path)
+      await refreshEdits()
+    })
     const sync = listen('sftp-edit', ({ payload: e }) => {
       if (e.id !== id) return
       refreshEdits().catch(notify)
@@ -356,22 +416,59 @@ export function Files({ id, close, notify }) {
         read(latest.current, false).catch((e) => fail(String(e)))
     })
     return () => {
+      disposed.current = true
+      opening.current?.then(() => request('close_files', {})).catch(() => {})
       sync.then((fn) => fn())
     }
   }, [id])
+  async function requestClose() {
+    if (
+      (job || edits.length || busy) &&
+      !(await confirm(
+        'Se detendrán las operaciones y la sincronización de este explorador. Se conservarán las copias locales de edición y la terminal SSH seguirá abierta.',
+        {
+          title: 'Cerrar SFTP',
+          okLabel: 'Cerrar SFTP',
+          cancelLabel: 'Cancelar',
+        },
+      ))
+    )
+      return
+    close()
+  }
   useEffect(() => {
+    panel.requestClose = requestClose
+    return () => {
+      delete panel.requestClose
+    }
+  })
+  useEffect(() => {
+    if (!shown) {
+      showMenu(null)
+      dragging(false)
+      showName(null)
+    }
+  }, [shown])
+  useEffect(() => {
+    if (!shown || naming || busy || !data.path.startsWith('/')) return
+    let listening = true
     const un = getCurrentWebview().onDragDropEvent(({ payload: p }) => {
-      if (naming) return
-      const rect = box.current?.getBoundingClientRect()
-      if (!rect) return
-      const inside = p.position && p.position.x / devicePixelRatio >= rect.left
-      dragging(!!inside && p.type !== 'drop')
-      if (inside && p.type === 'drop') upload(p.paths)
+      if (!listening || disposed.current || document.querySelector('.shade'))
+        return
+      const inside = insidePanel(
+        p.position,
+        box.current?.getBoundingClientRect(),
+        devicePixelRatio,
+      )
+      dragging(inside && (p.type === 'over' || p.type === 'enter'))
+      if (inside && p.type === 'drop' && p.paths?.length) upload(p.paths)
     })
     return () => {
+      listening = false
       un.then((fn) => fn())
+      dragging(false)
     }
-  }, [data, busy, naming])
+  }, [data.path, busy, naming, shown])
   useEffect(() => {
     if (!menu) return
     const dismiss = (e) => {
@@ -390,6 +487,7 @@ export function Files({ id, close, notify }) {
   }, [menu])
   return (
     <aside
+      style={shown ? undefined : { display: 'none' }}
       className={'files ' + (drag ? 'drop' : '')}
       ref={box}
       onKeyDown={key}
@@ -412,7 +510,7 @@ export function Files({ id, close, notify }) {
         >
           <RefreshCw />
         </Icon>
-        <Icon title="Cerrar SFTP" onClick={close}>
+        <Icon title="Cerrar SFTP" onClick={requestClose}>
           <X />
         </Icon>
       </header>
@@ -646,11 +744,15 @@ export function Files({ id, close, notify }) {
           ))}
         </div>
       )}
-      {busy && (
-        <div className="file-busy" role="status">
-          <LoaderCircle className="spin" />
-          {busy}
-        </div>
+      {job ? (
+        <TransferBar job={job} />
+      ) : (
+        busy && (
+          <div className="file-busy" role="status">
+            <LoaderCircle className="spin" />
+            {busy}
+          </div>
+        )
       )}
       <label className="toggle">
         <input
@@ -664,11 +766,32 @@ export function Files({ id, close, notify }) {
         />
         Mostrar ocultos
       </label>
-      <button className="border" disabled={!!busy} onClick={() => upload()}>
-        <Upload />
-        Subir archivos
-      </button>
-      <small>También puedes arrastrarlos aquí.</small>
+      <div className="upload-actions">
+        <button
+          className="border"
+          disabled={!!busy || !data.path.startsWith('/')}
+          onClick={() => upload()}
+        >
+          <Upload />
+          Subir archivos
+        </button>
+        <button
+          className="border"
+          disabled={!!busy || !data.path.startsWith('/')}
+          onClick={() => upload([], true)}
+        >
+          <FolderUp />
+          Subir carpeta
+        </button>
+      </div>
+      <small>Arrastra archivos o carpetas desde Finder.</small>
+      {drag && (
+        <div className="drop-target">
+          <FolderUp />
+          <strong>Suelta aquí para subir</strong>
+          <span>{data.path}</span>
+        </div>
+      )}
     </aside>
   )
 }
