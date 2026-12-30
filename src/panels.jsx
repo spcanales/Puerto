@@ -1,15 +1,8 @@
-import React, { useState, useEffect, useRef } from 'react'
+import React, { useState, useRef } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { confirm } from '@tauri-apps/plugin-dialog'
 import {
-  ArrowUp,
-  Folder,
   FolderOpen,
-  File,
-  Upload,
-  Download,
-  RefreshCw,
   X,
   KeyRound,
   Eye,
@@ -368,129 +361,12 @@ export function Settings({ font, theme, change, close, importFile }) {
         ))}
       </div>
       <footer>
-        <small>Puerto 0.2.0 · Apple Silicon</small>
+        <small>Puerto 0.3.0 · Apple Silicon</small>
         <span className="grow" />
         <button className="primary" onClick={close}>
           Listo
         </button>
       </footer>
     </Modal>
-  )
-}
-const size = (n) =>
-  n < 1024
-    ? n + ' B'
-    : n < 1048576
-      ? (n / 1024).toFixed(1) + ' KB'
-      : (n / 1048576).toFixed(1) + ' MB'
-export function Files({ id, close, notify }) {
-  const [data, set] = useState({ path: '.', entries: [] }),
-    [busy, wait] = useState(''),
-    [error, fail] = useState(''),
-    [hidden, toggle] = useState(false),
-    [drag, dragging] = useState(false)
-  const box = useRef()
-  async function run(label, action) {
-    if (busy) return
-    wait(label)
-    fail('')
-    try {
-      await action()
-    } catch (e) {
-      fail(String(e))
-    } finally {
-      wait('')
-    }
-  }
-  const read = async (path) => set(await invoke('list', { id, path }))
-  const open = (path) => run('Leyendo carpeta…', () => read(path))
-  const upload = (paths = []) =>
-    run('Subiendo…', async () => {
-      const n = await invoke('upload', { id, dir: data.path, paths })
-      if (n) {
-        notify(n === 1 ? 'Archivo subido' : n + ' archivos subidos')
-        await read(data.path)
-      }
-    })
-  useEffect(() => {
-    open('.')
-  }, [])
-  useEffect(() => {
-    const un = getCurrentWebview().onDragDropEvent(({ payload: p }) => {
-      const rect = box.current?.getBoundingClientRect()
-      if (!rect) return
-      const inside = p.position && p.position.x / devicePixelRatio >= rect.left
-      dragging(!!inside && p.type !== 'drop')
-      if (inside && p.type === 'drop') upload(p.paths)
-    })
-    return () => {
-      un.then((fn) => fn())
-    }
-  }, [data, busy])
-  const join = (name) => data.path.replace(/\/$/, '') + '/' + name
-  const download = (path) =>
-    run('Descargando…', async () => {
-      if (await invoke('download', { id, path })) notify('Descarga completada')
-    })
-  const entries = data.entries.filter((e) => hidden || !e.name.startsWith('.'))
-  return (
-    <aside className={'files ' + (drag ? 'drop' : '')} ref={box}>
-      <header>
-        <FolderOpen /> Archivos SFTP
-        <span className="grow" />
-        <Icon title="Actualizar" onClick={() => open(data.path)}>
-          <RefreshCw />
-        </Icon>
-        <Icon title="Cerrar SFTP" onClick={close}>
-          <X />
-        </Icon>
-      </header>
-      <div className="line">
-        <Icon title="Subir un nivel" onClick={() => open(join('..'))}>
-          <ArrowUp />
-        </Icon>
-        <input
-          key={data.path}
-          defaultValue={data.path}
-          onKeyDown={(e) => e.key === 'Enter' && open(e.target.value)}
-        />
-      </div>
-      {error && <p className="error">{error}</p>}
-      <div className="scroll grow">
-        {entries.map((f) => (
-          <button
-            className="file"
-            key={f.name}
-            title={f.name}
-            onClick={() =>
-              f.dir ? open(join(f.name)) : download(join(f.name))
-            }
-          >
-            {f.dir ? <Folder className="accent" /> : <File />}
-            <span>{f.name}</span>
-            {!f.dir && (
-              <>
-                <small>{size(f.bytes)}</small>
-                <Download size={13} />
-              </>
-            )}
-          </button>
-        ))}
-        {!entries.length && !busy && !error && <p>Carpeta vacía</p>}
-      </div>
-      <label className="toggle">
-        <input
-          type="checkbox"
-          checked={hidden}
-          onChange={() => toggle(!hidden)}
-        />{' '}
-        Mostrar ocultos
-      </label>
-      <button className="border" disabled={!!busy} onClick={() => upload()}>
-        <Upload />
-        {busy || 'Subir archivos'}
-      </button>
-      <small>También puedes arrastrarlos aquí.</small>
-    </aside>
   )
 }

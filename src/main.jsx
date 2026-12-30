@@ -25,10 +25,13 @@ import {
 } from 'lucide-react'
 import { supply } from './once'
 import { Shell, live, themes } from './terminal'
-import { Icon, Editor, Settings, Files } from './panels'
+import { Icon, Editor, Settings } from './panels'
+import { Files } from './files'
+import { listen } from '@tauri-apps/api/event'
 import { address, empty, fromElecterm } from './profiles'
 import logo from '../puerto.svg'
 import './style.css'
+import './files.css'
 let counter = 1
 const fresh = (profile = null) => ({ id: counter++, profile })
 const first = fresh()
@@ -70,6 +73,16 @@ function App() {
     clearTimeout(timer.current)
     timer.current = setTimeout(() => setMsg(''), 4200)
   }
+  useEffect(() => {
+    const subscription = listen('sftp-edit', ({ payload: e }) => {
+      const name = e.path.split('/').pop()
+      if (e.status === 'saved') notify(name + ' · Guardado en el servidor')
+      if (e.error) notify(name + ' · ' + e.error)
+    })
+    return () => {
+      subscription.then((fn) => fn())
+    }
+  }, [])
   const refresh = async () => setProfiles(await invoke('profiles'))
   useEffect(() => {
     refresh().catch(notify)
@@ -149,6 +162,7 @@ function App() {
   }
   useEffect(() => {
     function key(e) {
+      if (e.key === 'Escape' && document.querySelector('.sftp-menu')) return
       if (e.key === 'Escape') {
         if (settings || editor) closeModal()
         else if (finder) hideFind()
