@@ -1,0 +1,427 @@
+// Exact SFTP v3 paths over the ControlMaster of the selected terminal.
+// This mode never falls back to a second SSH login.
+use super::*;
+use futures_util::{future::try_join_all, stream, StreamExt};
+use russh_sftp::{
+    client::{error::Error, RawSftpSession},
+    protocol::{FileAttributes as Attr, OpenFlags, Packet, StatusCode},
+};
+use sha2::{Digest, Sha256};
+use std::{path::Path, process::Stdio};
+use tokio::{
+    fs::File,
+    io::{AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    process::{Child, Command},
+};
+const BLOCK: usize = 32768;
+pub type Hash = [u8; 32];
+pub const CONFLICT: &str =
+    "El original cambió en el servidor. Se conservó tu copia local sin sobrescribirlo.";
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Entry {
+    pub name: String,
+    pub dir: bool,
+    pub link: bool,
+    pub bytes: u64,
+    pub modified: Option<u32>,
+}
+#[derive(Serialize)]
+pub struct Listing {
+    pub path: String,
+    pub entries: Vec<Entry>,
+}
+pub fn leaf(name: &str) -> Res<&str> {
+    if name.is_empty()
+        || matches!(name, "." | "..")
+        || name.contains('/')
+        || name.chars().any(char::is_control)
+    {
+        return Err("Nombre de archivo no válido.".into());
+    }
+    Ok(name)
+}
+pub fn join(dir: &str, name: &str) -> Res<String> {
+    if !dir.starts_with('/')
+        || dir.chars().any(char::is_control)
+        || dir.split('/').any(|s| matches!(s, "." | ".."))
+    {
+        return Err("Ruta SFTP no válida.".into());
+    }
+    Ok(format!("{}/{}", dir.trim_end_matches('/'), leaf(name)?))
+}
+fn explain(e: Error) -> String {
+    match e {
+        Error::Status(s) if s.status_code == StatusCode::PermissionDenied => {
+            "Permiso denegado en el servidor.".into()
+        }
+        Error::Status(s) if s.status_code == StatusCode::NoSuchFile => {
+            "El archivo o la carpeta ya no existe.".into()
+        }
+        Error::Timeout => "El servidor SFTP tardó demasiado en responder.".into(),
+        other => other.to_string(),
+    }
+}
+pub struct Remote {
+    client: RawSftpSession,
+    atomic: bool,
+    _child: Child,
+}
+impl Remote {
+    pub fn can_replace(&self) -> bool {
+        self.atomic
+    }
+    pub async fn connect(socket: &str) -> Res<Self> {
+        if !Path::new(socket).exists() {
+            return Err("Termina de iniciar sesión SSH y pulsa Actualizar.".into());
+        }
+        let mut cmd = Command::new("/usr/bin/ssh");
+        cmd.args([
+            "-T",
+            "-F",
+            "/dev/null",
+            "-S",
+            socket,
+            "-o",
+            "ProxyCommand=/usr/bin/false",
+            "-o",
+            "BatchMode=yes",
+            "-s",
+            "localhost",
+            "sftp",
+        ]);
+        Self::start(cmd).await
+    }
+    #[cfg(test)]
+    pub async fn local() -> Self {
+        Self::start(Command::new("/usr/libexec/sftp-server"))
+            .await
+            .unwrap()
+    }
+    async fn start(mut cmd: Command) -> Res<Self> {
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(err)?;
+        let client = RawSftpSession::new(tokio::io::join(
+            child.stdout.take().unwrap(),
+            child.stdin.take().unwrap(),
+        ));
+        client.set_timeout(30);
+        let info = client
+            .init()
+            .await
+            .map_err(|e| format!("No se pudo iniciar SFTP. {e}"))?;
+        Ok(Self {
+            client,
+            atomic: info.extensions.contains_key("posix-rename@openssh.com"),
+            _child: child,
+        })
+    }
+    pub async fn scan(&self, path: &str) -> Res<Listing> {
+        let root = self
+            .client
+            .realpath(path)
+            .await
+            .map_err(explain)?
+            .files
+            .into_iter()
+            .next()
+            .ok_or("Ruta desconocida.")?
+            .filename;
+        let handle = self.client.opendir(&root).await.map_err(explain)?.handle;
+        let mut entries = vec![];
+        loop {
+            match self.client.readdir(&handle).await {
+                Ok(names) => {
+                    if names.files.is_empty() {
+                        break;
+                    }
+                    for file in names.files {
+                        if leaf(&file.filename).is_err() {
+                            continue;
+                        }
+                        let t = file.attrs.file_type();
+                        if t.is_other() {
+                            continue;
+                        }
+                        entries.push(Entry {
+                            name: file.filename,
+                            dir: t.is_dir(),
+                            link: t.is_symlink(),
+                            bytes: file.attrs.len(),
+                            modified: file.attrs.mtime,
+                        });
+                    }
+                }
+                Err(Error::Status(s)) if s.status_code == StatusCode::Eof => break,
+                Err(e) => return Err(explain(e)),
+            }
+        }
+        self.client.close(handle).await.map_err(explain)?;
+        entries.sort_by_key(|e| (!e.dir, e.name.to_lowercase()));
+        Ok(Listing {
+            path: root,
+            entries,
+        })
+    }
+    async fn attrs(&self, path: &str) -> Res<Option<Attr>> {
+        match self.client.lstat(path).await {
+            Ok(a) => Ok(Some(a.attrs)),
+            Err(Error::Status(s)) if s.status_code == StatusCode::NoSuchFile => Ok(None),
+            Err(e) => Err(explain(e)),
+        }
+    }
+    async fn regular(&self, path: &str) -> Res<Attr> {
+        self.attrs(path)
+            .await?
+            .filter(|a| a.file_type().is_file())
+            .ok_or_else(|| "El archivo no existe, es un enlace o no es un archivo normal.".into())
+    }
+    pub async fn remove(&self, dir: &str, entry: &Entry) -> Res<()> {
+        let path = join(dir, &entry.name)?;
+        let attrs = self.regular(&path).await?;
+        if entry.dir || entry.link || attrs.len() != entry.bytes || attrs.mtime != entry.modified {
+            return Err("Cambió desde la selección. Actualiza la lista.".into());
+        }
+        self.client.remove(path).await.map_err(explain)?;
+        Ok(())
+    }
+    // Pipeline reads while preserving order, even for servers returning short packets.
+    async fn read_block(&self, h: &str, start: u64, total: u64) -> Res<Vec<u8>> {
+        let count = (total - start).min(BLOCK as u64) as usize;
+        let mut block = Vec::with_capacity(count);
+        while block.len() < count {
+            let data = self
+                .client
+                .read(h, start + block.len() as u64, (count - block.len()) as u32)
+                .await
+                .map_err(explain)?
+                .data;
+            if data.is_empty() || data.len() > count - block.len() {
+                return Err("Respuesta SFTP incompleta.".into());
+            }
+            block.extend_from_slice(&data);
+        }
+        Ok(block)
+    }
+    async fn copy_to(&self, remote: &str, mut out: impl AsyncWrite + Unpin) -> Res<Hash> {
+        let attrs = self.regular(remote).await?;
+        let size = attrs.size.ok_or("El servidor no indicó el tamaño.")?;
+        let h = self
+            .client
+            .open(remote, OpenFlags::READ, Attr::empty())
+            .await
+            .map_err(explain)?
+            .handle;
+        let result = async {
+            let mut hash = Sha256::new();
+            let mut blocks = stream::iter((0..size).step_by(BLOCK))
+                .map(|offset| self.read_block(&h, offset, size))
+                .buffered(12);
+            while let Some(data) = blocks.next().await {
+                let data = data?;
+                hash.update(&data);
+                out.write_all(&data).await.map_err(err)?;
+            }
+            out.flush().await.map_err(err)?;
+            let after = self.regular(remote).await?;
+            if attrs.size != after.size || attrs.mtime != after.mtime {
+                return Err(CONFLICT.into());
+            }
+            Ok(hash.finalize().into())
+        }
+        .await;
+        self.client.close(&h).await.map_err(explain)?;
+        result
+    }
+    pub async fn download(&self, remote: &str, dest: &Path, overwrite: bool) -> Res<Hash> {
+        let tmp = dest.with_file_name(format!(".puerto-{}.part", Uuid::new_v4()));
+        let mut file = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .await
+            .map_err(err)?;
+        let result = async {
+            let hash = self.copy_to(remote, &mut file).await?;
+            file.sync_all().await.map_err(err)?;
+            if overwrite {
+                tokio::fs::rename(&tmp, dest).await.map_err(err)?
+            } else {
+                tokio::fs::hard_link(&tmp, dest).await.map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::AlreadyExists {
+                        "Ya existe en la carpeta de descarga.".to_string()
+                    } else {
+                        err(e)
+                    }
+                })?
+            }
+            Ok(hash)
+        }
+        .await;
+        let _ = tokio::fs::remove_file(tmp).await;
+        result
+    }
+    async fn upload_blocks(&self, h: &str, local: &Path) -> Res<Hash> {
+        let mut input = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(local)
+            .await
+            .map_err(err)?;
+        let meta = input.metadata().await.map_err(err)?;
+        if !meta.is_file() {
+            return Err("Selecciona un archivo normal.".into());
+        }
+        let mut offset = 0u64;
+        let mut buf = vec![0; BLOCK * 12];
+        let mut hash = Sha256::new();
+        loop {
+            let n = input.read(&mut buf).await.map_err(err)?;
+            if n == 0 {
+                break;
+            }
+            hash.update(&buf[..n]);
+            try_join_all(buf[..n].chunks(BLOCK).enumerate().map(|(i, part)| {
+                self.client
+                    .write(h, offset + (i * BLOCK) as u64, part.to_vec())
+            }))
+            .await
+            .map_err(explain)?;
+            offset += n as u64;
+        }
+        if offset != meta.len() {
+            return Err("El archivo local cambió durante la subida.".into());
+        }
+        Ok(hash.finalize().into())
+    }
+    pub async fn upload(
+        &self,
+        local: &Path,
+        remote: &str,
+        expected: Option<(Hash, Hash)>,
+    ) -> Res<Hash> {
+        let old = self.attrs(remote).await?;
+        if old.as_ref().is_some_and(|a| !a.file_type().is_file()) {
+            return Err("El destino es una carpeta o un enlace.".into());
+        }
+        if expected.is_some() && old.is_none() {
+            return Err(CONFLICT.into());
+        }
+        if old.is_some() && !self.atomic {
+            return Err(
+                "El servidor no admite reemplazo seguro por SFTP. Guarda con otro nombre.".into(),
+            );
+        }
+        let (folder, _) = remote.rsplit_once('/').ok_or("Ruta inválida.")?;
+        let tmp = format!("{folder}/.puerto-{}.part", Uuid::new_v4());
+        let mut attrs = Attr::empty();
+        attrs.permissions = Some(0o600);
+        let h = self
+            .client
+            .open(
+                &tmp,
+                OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::EXCLUDE,
+                attrs,
+            )
+            .await
+            .map_err(explain)?
+            .handle;
+        let result = async {
+            let sent = self.upload_blocks(&h, local).await;
+            self.client.close(&h).await.map_err(explain)?;
+            let sent = sent?;
+            if let Some((base, local_hash)) = expected {
+                if sent != local_hash {
+                    return Err("El editor volvió a guardar. Reintenta la sincronización.".into());
+                }
+                if self.copy_to(remote, tokio::io::sink()).await? != base {
+                    return Err(CONFLICT.into());
+                }
+            }
+            if let Some(before) = old {
+                let now = self.regular(remote).await?;
+                if now.mtime != before.mtime || now.size != before.size {
+                    return Err(CONFLICT.into());
+                }
+                let mut permissions = Attr::empty();
+                permissions.permissions = Some(before.permissions.unwrap_or(0o600) & 0o777);
+                self.client
+                    .setstat(&tmp, permissions)
+                    .await
+                    .map_err(explain)?;
+                let mut payload = Vec::new();
+                for s in [tmp.as_str(), remote] {
+                    payload.extend_from_slice(&(s.len() as u32).to_be_bytes());
+                    payload.extend_from_slice(s.as_bytes())
+                }
+                match self
+                    .client
+                    .extended("posix-rename@openssh.com", payload)
+                    .await
+                    .map_err(explain)?
+                {
+                    Packet::Status(s) if s.status_code == StatusCode::Ok => (),
+                    Packet::Status(s) => return Err(explain(Error::Status(s))),
+                    _ => return Err("No se confirmó el reemplazo remoto.".into()),
+                }
+            } else {
+                self.client.rename(&tmp, remote).await.map_err(explain)?;
+            }
+            Ok(sent)
+        }
+        .await;
+        if result.is_err() {
+            let _ = self.client.remove(&tmp).await;
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "Necesita una sesión SSH local temporal con SFTP"]
+async fn local_ssh_channel() {
+    let socket = std::env::var("PUERTO_SFTP_FIXTURE").unwrap();
+    let remote = Remote::connect(&socket).await.unwrap();
+    let file = format!("puerto-test-{}.txt", Uuid::new_v4());
+    let local = std::env::temp_dir().join(&file);
+    let root = remote.scan(".").await.unwrap().path;
+    let target = join(&root, &file).unwrap();
+    fs::write(&local, b"prueba 001").unwrap();
+    let first = remote.upload(&local, &target, None).await.unwrap();
+    let other = local.with_extension("download");
+    assert_eq!(
+        remote.download(&target, &other, false).await.unwrap(),
+        first
+    );
+    fs::write(&local, b"prueba 002").unwrap();
+    let updated = Sha256::digest(b"prueba 002").into();
+    assert_eq!(
+        remote
+            .upload(&local, &target, Some((first, updated)))
+            .await
+            .unwrap(),
+        updated
+    );
+    assert_eq!(
+        remote.download(&target, &other, true).await.unwrap(),
+        updated
+    );
+    let item = remote
+        .scan(&root)
+        .await
+        .unwrap()
+        .entries
+        .into_iter()
+        .find(|e| e.name == file)
+        .unwrap();
+    remote.remove(&root, &item).await.unwrap();
+    assert!(remote.attrs(&target).await.unwrap().is_none());
+    fs::remove_file(other).unwrap();
+    fs::remove_file(local).unwrap();
+}

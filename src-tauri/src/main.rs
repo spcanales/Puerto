@@ -1,6 +1,8 @@
 mod askpass;
 mod credentials;
+mod editing;
 mod files;
+mod remote;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use rusqlite::{params, Connection};
@@ -310,6 +312,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Sessions::default())
+        .manage(editing::Edits::default())
         .menu(|a| {
             let app = Submenu::with_items(
                 a,
@@ -371,7 +374,11 @@ fn main() {
             identity,
             files::list,
             files::upload,
-            files::download
+            files::download,
+            files::delete_files,
+            editing::edit_file,
+            editing::edit_list,
+            editing::edit_action
         ])
         .build(tauri::generate_context!())
         .expect("Puerto")

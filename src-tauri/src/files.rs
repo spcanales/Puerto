@@ -1,141 +1,48 @@
-// OpenSSH handles SFTP. The only transport allowed is the existing SSH control socket.
 use super::*;
-use std::process::{Command, Stdio};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
-fn connection(state: &Sessions, id: u32) -> Res<Command> {
-    let socket = state
+use crate::remote::{join, leaf, Entry, Listing, Remote};
+use std::path::Path;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+pub fn socket(state: &Sessions, id: u32) -> Res<String> {
+    state
         .0
         .lock()
         .map_err(err)?
         .get(&id)
         .and_then(|s| s.socket.clone())
-        .ok_or("Se cerró la conexión SSH.")?;
-    if !std::path::Path::new(&socket).exists() {
-        return Err("Termina de iniciar sesión en SSH y pulsa Actualizar.".into());
-    }
-    let mut cmd = Command::new("/usr/bin/sftp");
-    cmd.args([
-        "-q",
-        "-F",
-        "/dev/null",
-        "-o",
-        "ProxyCommand=/usr/bin/false",
-        "-o",
-        &format!("ControlPath={socket}"),
-        "-b",
-        "-",
-        "localhost",
-    ]);
-    Ok(cmd)
-}
-fn batch(mut cmd: Command, text: &str) -> Res<String> {
-    let mut child = cmd
-        .env("LC_ALL", "en_US.UTF-8")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(err)?;
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(text.as_bytes())
-        .map_err(err)?;
-    let out = child.wait_with_output().map_err(err)?;
-    if !out.status.success() {
-        let msg = String::from_utf8_lossy(&out.stderr);
-        return Err(if msg.trim().is_empty() {
-            "No se pudo abrir SFTP en esta sesión.".into()
-        } else {
-            msg.trim().to_owned()
-        });
-    }
-    String::from_utf8(out.stdout).map_err(err)
-}
-fn quote(path: &str) -> Res<String> {
-    if path.is_empty() || path.chars().any(char::is_control) {
-        return Err("Ruta no compatible con SFTP.".into());
-    }
-    Ok(format!(
-        "\"{}\"",
-        path.replace('\\', "\\\\").replace('"', "\\\"")
-    ))
-}
-fn name_of(path: &str) -> Res<&str> {
-    let name = std::path::Path::new(path)
-        .file_name()
-        .and_then(|v| v.to_str())
-        .ok_or("Nombre no válido.")?;
-    if name.contains(['*', '?', '[', ']', '\\']) || name.trim() != name {
-        return Err("El nombre contiene caracteres especiales no admitidos.".into());
-    }
-    Ok(name)
-}
-#[derive(Serialize, Debug)]
-pub struct Entry {
-    name: String,
-    dir: bool,
-    bytes: u64,
-    link: bool,
-}
-#[derive(Serialize)]
-pub struct Listing {
-    path: String,
-    entries: Vec<Entry>,
-}
-fn entry(line: &str) -> Option<Entry> {
-    let mut rest = line;
-    let mut fields = vec![];
-    for _ in 0..8 {
-        let (field, tail) = rest.split_once(char::is_whitespace)?;
-        fields.push(field);
-        rest = tail.trim_start();
-    }
-    if rest.is_empty() || rest.contains('/') || matches!(rest, "." | "..") {
-        return None;
-    }
-    let mode = fields[0];
-    if !mode.starts_with(['d', '-', 'l']) {
-        return None;
-    }
-    Some(Entry {
-        name: rest.into(),
-        dir: mode.starts_with('d'),
-        bytes: fields[4].parse().ok()?,
-        link: mode.starts_with('l'),
-    })
-}
-fn scan(cmd: Command, path: &str) -> Res<Listing> {
-    let response = batch(cmd, &format!("cd {}\npwd\nls -lan\n", quote(path)?))?;
-    let mut lines = response.lines();
-    let path = lines
-        .find_map(|s| s.strip_prefix("Remote working directory: "))
-        .ok_or("No se pudo leer la ruta remota.")?
-        .to_string();
-    let mut entries: Vec<_> = lines.filter_map(entry).collect();
-    entries.sort_by_key(|e| (!e.dir, e.name.to_lowercase()));
-    Ok(Listing { path, entries })
+        .ok_or("Se cerró la sesión SSH.".into())
 }
 #[tauri::command]
 pub async fn list(state: State<'_, Sessions>, id: u32, path: String) -> Res<Listing> {
-    let cmd = connection(&state, id)?;
-    tauri::async_runtime::spawn_blocking(move || scan(cmd, &path))
+    Remote::connect(&socket(&state, id)?)
+        .await?
+        .scan(&path)
         .await
-        .map_err(err)?
 }
-fn put(local: &str, dir: &str) -> Res<String> {
-    let name = name_of(local)?;
-    Ok(format!(
-        "cd {}\nput {} {}\n",
-        quote(dir)?,
-        quote(local)?,
-        quote(&format!("./{name}"))?
-    ))
+
+#[derive(Serialize, Default, Debug)]
+pub struct Report {
+    done: usize,
+    errors: Vec<String>,
 }
-fn get(remote: &str, local: &str) -> Res<String> {
-    name_of(remote)?;
-    Ok(format!("get {} {}\n", quote(remote)?, quote(local)?))
+impl Report {
+    fn record(&mut self, name: &str, result: Res<()>) {
+        match result {
+            Ok(()) => self.done += 1,
+            Err(e) => self.errors.push(format!("{name} · {e}")),
+        }
+    }
+}
+fn confirm(app: &tauri::AppHandle, title: &str, message: String, action: &str) -> bool {
+    app.dialog()
+        .message(message)
+        .title(title)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            action.into(),
+            "Cancelar".into(),
+        ))
+        .blocking_show()
 }
 #[tauri::command]
 pub async fn upload(
@@ -144,114 +51,221 @@ pub async fn upload(
     id: u32,
     dir: String,
     paths: Vec<String>,
-) -> Res<usize> {
-    let cmd = connection(&state, id)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let paths = if paths.is_empty() {
-            app.dialog()
-                .file()
-                .set_title("Subir por SFTP")
-                .blocking_pick_files()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|p| p.to_string())
-                .collect()
-        } else {
+) -> Res<Report> {
+    let socket = socket(&state, id)?;
+    let paths = if paths.is_empty() {
+        app.dialog()
+            .file()
+            .set_title("Subir por SFTP")
+            .blocking_pick_files()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| p.into_path().map_err(err))
+            .collect::<Res<Vec<_>>>()?
+    } else {
+        paths.into_iter().map(PathBuf::from).collect()
+    };
+    let mut report = Report::default();
+    if paths.is_empty() {
+        return Ok(report);
+    }
+    let mut pairs = vec![];
+    for local in &paths {
+        let name = local
+            .file_name()
+            .and_then(|v| v.to_str())
+            .ok_or("Nombre no válido.")?;
+        let dest = join(&dir, name)?;
+        if app.state::<editing::Edits>().active(id, &dest) {
+            return Err(format!(
+                "{name} está en edición. Finaliza la sincronización antes de reemplazarlo."
+            ));
+        }
+        pairs.push((local, dest));
+    }
+    if !confirm(
+        &app,
+        "Subir por SFTP",
+        format!(
+            "¿Subir a {dir}? Se reemplazarán los archivos con el mismo nombre.\n\n{}",
             paths
-        };
-        if paths.is_empty() {
-            return Ok(0);
-        }
-        let mut script = String::new();
-        for p in &paths {
-            if !std::path::Path::new(p).is_file() {
-                return Err("Selecciona solo archivos.".into());
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+        "Subir",
+    ) {
+        return Ok(report);
+    }
+    let remote = Remote::connect(&socket).await?;
+    for (local, dest) in pairs {
+        report.record(&dest, remote.upload(local, &dest, None).await.map(|_| ()))
+    }
+    Ok(report)
+}
+async fn download_into(
+    remote: &Remote,
+    dir: &str,
+    names: &[String],
+    dest: &Path,
+    single: bool,
+) -> Report {
+    let mut report = Report::default();
+    for name in names {
+        let result = async {
+            let path = join(dir, name)?;
+            let local = if single {
+                dest.to_owned()
+            } else {
+                dest.join(name)
+            };
+            if !single && local.symlink_metadata().is_ok() {
+                return Err("Ya existe en la carpeta local. Se omitió.".into());
             }
-            script.push_str(&put(p, &dir)?);
+            remote.download(&path, &local, single).await?;
+            Ok(())
         }
-        if !app
-            .dialog()
-            .message(format!(
-                "¿Subir a {dir}? Se reemplazarán los archivos con el mismo nombre.\n\n{}",
-                paths.join("\n")
-            ))
-            .title("Subir por SFTP")
-            .buttons(MessageDialogButtons::OkCancel)
-            .blocking_show()
-        {
-            return Ok(0);
-        }
-        batch(cmd, &script)?;
-        Ok(paths.len())
-    })
-    .await
-    .map_err(err)?
+        .await;
+        report.record(name, result)
+    }
+    report
 }
 #[tauri::command]
 pub async fn download(
     app: tauri::AppHandle,
     state: State<'_, Sessions>,
     id: u32,
-    path: String,
-) -> Res<bool> {
-    let cmd = connection(&state, id)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let Some(file) = app
-            .dialog()
+    dir: String,
+    names: Vec<String>,
+) -> Res<Report> {
+    let socket = socket(&state, id)?;
+    if names.is_empty() {
+        return Ok(Report::default());
+    }
+    for n in &names {
+        leaf(n)?;
+    }
+    let single = names.len() == 1;
+    let selected = if single {
+        app.dialog()
             .file()
-            .set_file_name(name_of(&path)?)
+            .set_file_name(&names[0])
             .blocking_save_file()
-        else {
-            return Ok(false);
-        };
-        let dest = file.into_path().map_err(err)?;
-        let tmp = dest.with_file_name(format!(".puerto-{}.part", Uuid::new_v4()));
-        let result = batch(cmd, &get(&path, tmp.to_str().ok_or("Ruta no válida.")?)?)
-            .and_then(|_| fs::rename(&tmp, &dest).map_err(err));
-        if result.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        result.map(|_| true)
-    })
-    .await
-    .map_err(err)?
+    } else {
+        app.dialog()
+            .file()
+            .set_title(format!("Descargar {} archivos en…", names.len()))
+            .blocking_pick_folder()
+    };
+    let Some(file) = selected else {
+        return Ok(Report::default());
+    };
+    let dest = file.into_path().map_err(err)?;
+    let remote = Remote::connect(&socket).await?;
+    Ok(download_into(&remote, &dir, &names, &dest, single).await)
 }
+#[tauri::command]
+pub async fn delete_files(
+    app: tauri::AppHandle,
+    state: State<'_, Sessions>,
+    id: u32,
+    dir: String,
+    items: Vec<Entry>,
+) -> Res<Report> {
+    let socket = socket(&state, id)?;
+    let mut report = Report::default();
+    if items.is_empty() {
+        return Ok(report);
+    }
+    let mut names = vec![];
+    for f in &items {
+        let path = join(&dir, &f.name)?;
+        if f.dir || f.link {
+            return Err("Selecciona solo archivos normales.".into());
+        }
+        if app.state::<editing::Edits>().active(id, &path) {
+            return Err(format!(
+                "Finaliza la edición de {} antes de eliminarlo.",
+                f.name
+            ));
+        }
+        names.push(f.name.as_str());
+    }
+    let label = if names.len() == 1 {
+        "este archivo".into()
+    } else {
+        format!("estos {} archivos", names.len())
+    };
+    let display = names
+        .iter()
+        .take(10)
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n");
+    let more = if names.len() > 10 {
+        format!("\n… y {} más", names.len() - 10)
+    } else {
+        String::new()
+    };
+    if !confirm(
+        &app,
+        "Eliminar del servidor",
+        format!("¿Eliminar {label} de {dir}? Esta acción es permanente.\n\n{display}{more}"),
+        "Eliminar",
+    ) {
+        return Ok(report);
+    }
+    let remote = Remote::connect(&socket).await?;
+    for item in items {
+        report.record(&item.name, remote.remove(&dir, &item).await)
+    }
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn direct() -> Command {
-        let mut cmd = Command::new("/usr/bin/sftp");
-        cmd.args(["-q", "-b", "-", "-D", "/usr/libexec/sftp-server"]);
-        cmd
-    }
-    #[test]
-    fn file_roundtrip() {
+    #[tokio::test]
+    async fn selection_roundtrip() {
         let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
-        let dest = root.join("dest");
+        let dest = root.join("descargas");
         fs::create_dir_all(&dest).unwrap();
-        let f = root.join("archivo núm 1.txt");
-        fs::write(&f, b"test\x00ok").unwrap();
-        batch(
-            direct(),
-            &put(f.to_str().unwrap(), dest.to_str().unwrap()).unwrap(),
-        )
-        .unwrap();
-        let found = scan(direct(), dest.to_str().unwrap()).unwrap();
-        assert_eq!(found.entries.len(), 1);
-        assert_eq!(found.entries[0].name, "archivo núm 1.txt");
-        assert_eq!(found.entries[0].bytes, 7);
-        let out = root.join("check");
-        batch(
-            direct(),
-            &get(
-                dest.join(&found.entries[0].name).to_str().unwrap(),
-                out.to_str().unwrap(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(fs::read(out).unwrap(), b"test\x00ok");
+        let dir = root.to_str().unwrap();
+        let names = vec!["a*[1] ?.txt".to_string(), "á dos.pdf".to_string()];
+        let content = vec![31u8; 825_100];
+        for n in &names {
+            fs::write(root.join(n), &content).unwrap();
+        }
+        fs::write(root.join("a11 x.txt"), "no tocar").unwrap();
+        let remote = Remote::local().await;
+        let found = remote.scan(dir).await.unwrap();
+        assert_eq!(found.entries.len(), 4);
+        let report = download_into(&remote, dir, &names, &dest, false).await;
+        assert_eq!(report.done, 2, "{report:?}");
+        for name in &names {
+            assert_eq!(fs::read(dest.join(name)).unwrap(), content)
+        }
+        fs::write(dest.join(&names[0]), "original").unwrap();
+        let skip = download_into(&remote, dir, &names, &dest, false).await;
+        assert_eq!(skip.errors.len(), 2);
+        assert_eq!(fs::read(dest.join(&names[0])).unwrap(), b"original");
+        for item in &found.entries {
+            if names.contains(&item.name) {
+                remote.remove(dir, item).await.unwrap();
+                assert!(!root.join(&item.name).exists())
+            }
+        }
+        assert_eq!(fs::read(root.join("a11 x.txt")).unwrap(), b"no tocar");
+        let stale = found
+            .entries
+            .iter()
+            .find(|e| e.name == "a11 x.txt")
+            .unwrap();
+        fs::write(root.join("a11 x.txt"), "otra versión").unwrap();
+        assert!(remote.remove(dir, stale).await.is_err());
+        assert!(join(dir, "../test").is_err());
+        assert!(join(dir, "..").is_err());
         fs::remove_dir_all(root).unwrap();
-        assert!(quote("a\nls").is_err());
     }
 }
