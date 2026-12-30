@@ -17,7 +17,7 @@ const BLOCK: usize = 32768;
 pub type Hash = [u8; 32];
 pub const CONFLICT: &str =
     "El original cambió en el servidor. Se conservó tu copia local sin sobrescribirlo.";
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub name: String,
     pub dir: bool,
@@ -36,7 +36,9 @@ pub fn leaf(name: &str) -> Res<&str> {
         || name.contains('/')
         || name.chars().any(char::is_control)
     {
-        return Err("Nombre de archivo no válido.".into());
+        return Err(
+            "Nombre no válido. Usa un solo nombre sin barras ni caracteres de control.".into(),
+        );
     }
     Ok(name)
 }
@@ -120,8 +122,8 @@ impl Remote {
             _child: child,
         })
     }
-    pub async fn scan(&self, path: &str) -> Res<Listing> {
-        let root = self
+    async fn canonical(&self, path: &str) -> Res<String> {
+        Ok(self
             .client
             .realpath(path)
             .await
@@ -130,9 +132,34 @@ impl Remote {
             .into_iter()
             .next()
             .ok_or("Ruta desconocida.")?
-            .filename;
+            .filename)
+    }
+    // Recursive operations must stay under the canonical path shown in the panel.
+    pub async fn check_dir(&self, path: &str) -> Res<()> {
+        if self.canonical(path).await? != path
+            || !self
+                .attrs(path)
+                .await?
+                .is_some_and(|a| a.file_type().is_dir())
+        {
+            return Err(format!(
+                "La ruta {path} cambió o contiene un enlace. Actualiza la lista."
+            ));
+        }
+        Ok(())
+    }
+    pub async fn scan(&self, path: &str) -> Res<Listing> {
+        let root = self.canonical(path).await?;
+        self.list_dir(root, false).await
+    }
+    pub async fn children(&self, path: &str) -> Res<Vec<Entry>> {
+        self.check_dir(path).await?;
+        Ok(self.list_dir(path.to_owned(), true).await?.entries)
+    }
+    async fn list_dir(&self, root: String, strict: bool) -> Res<Listing> {
         let handle = self.client.opendir(&root).await.map_err(explain)?.handle;
         let mut entries = vec![];
+        let mut invalid = false;
         loop {
             match self.client.readdir(&handle).await {
                 Ok(names) => {
@@ -140,11 +167,12 @@ impl Remote {
                         break;
                     }
                     for file in names.files {
-                        if leaf(&file.filename).is_err() {
+                        if matches!(file.filename.as_str(), "." | "..") {
                             continue;
                         }
                         let t = file.attrs.file_type();
-                        if t.is_other() {
+                        if leaf(&file.filename).is_err() || t.is_other() {
+                            invalid = true;
                             continue;
                         }
                         entries.push(Entry {
@@ -161,7 +189,12 @@ impl Remote {
             }
         }
         self.client.close(handle).await.map_err(explain)?;
-        entries.sort_by_key(|e| (!e.dir, e.name.to_lowercase()));
+        if strict && invalid {
+            return Err(format!(
+                "Hay nombres o tipos de archivo no admitidos en {root}."
+            ));
+        }
+        entries.sort_by_cached_key(|e| (!e.dir, e.name.to_lowercase(), e.name.clone()));
         Ok(Listing {
             path: root,
             entries,
@@ -180,13 +213,67 @@ impl Remote {
             .filter(|a| a.file_type().is_file())
             .ok_or_else(|| "El archivo no existe, es un enlace o no es un archivo normal.".into())
     }
+    pub async fn check_entry(&self, path: &str, entry: &Entry) -> Res<()> {
+        let attrs = self
+            .attrs(path)
+            .await?
+            .ok_or_else(|| format!("{path} ya no existe."))?;
+        let kind = attrs.file_type();
+        if kind.is_other()
+            || kind.is_dir() != entry.dir
+            || kind.is_symlink() != entry.link
+            || (!entry.dir && attrs.len() != entry.bytes)
+            || attrs.mtime != entry.modified
+        {
+            return Err(format!(
+                "{path} cambió desde la selección. Actualiza la lista."
+            ));
+        }
+        Ok(())
+    }
+    pub async fn name_item(&self, dir: &str, item: Option<&Entry>, name: &str) -> Res<()> {
+        if name.trim().is_empty() {
+            return Err("Escribe un nombre.".into());
+        }
+        let dest = join(dir, name)?;
+        self.check_dir(dir).await?;
+        if self.attrs(&dest).await?.is_some() {
+            return Err("Ya existe un elemento con ese nombre.".into());
+        }
+        if let Some(source) = item {
+            if source.link {
+                return Err("No se pueden renombrar enlaces.".into());
+            }
+            let from = join(dir, &source.name)?;
+            self.check_entry(&from, source).await?;
+            // Standard SFTP v3 rename refuses existing destinations.
+            self.client.rename(from, dest).await.map_err(explain)?;
+        } else {
+            self.client
+                .mkdir(dest, Attr::empty())
+                .await
+                .map_err(explain)?;
+        }
+        Ok(())
+    }
     pub async fn remove(&self, dir: &str, entry: &Entry) -> Res<()> {
         let path = join(dir, &entry.name)?;
-        let attrs = self.regular(&path).await?;
-        if entry.dir || entry.link || attrs.len() != entry.bytes || attrs.mtime != entry.modified {
-            return Err("Cambió desde la selección. Actualiza la lista.".into());
+        self.check_dir(dir).await?;
+        if entry.dir {
+            // Removing the children changes the directory timestamp.
+            self.check_dir(&path).await?;
+            self.client
+                .rmdir(&path)
+                .await
+                .map_err(|e| format!("{path} · {}", explain(e)))?;
+        } else {
+            self.check_entry(&path, entry).await?;
+            // SFTP REMOVE unlinks a symlink itself, never its target.
+            self.client
+                .remove(&path)
+                .await
+                .map_err(|e| format!("{path} · {}", explain(e)))?;
         }
-        self.client.remove(path).await.map_err(explain)?;
         Ok(())
     }
     // Pipeline reads while preserving order, even for servers returning short packets.

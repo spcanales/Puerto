@@ -19,11 +19,13 @@ pub struct Edit {
 pub struct Edits(Arc<Mutex<HashMap<String, Edit>>>);
 impl Edits {
     pub fn active(&self, id: u32, path: &str) -> bool {
-        self.0
-            .lock()
-            .unwrap()
-            .values()
-            .any(|e| e.id == id && e.path == path)
+        self.0.lock().unwrap().values().any(|e| {
+            e.id == id
+                && (e.path == path
+                    || e.path
+                        .strip_prefix(path)
+                        .is_some_and(|tail| tail.starts_with('/')))
+        })
     }
     fn change(&self, token: &str, status: &str, message: &str) -> Option<Edit> {
         let mut edits = self.0.lock().unwrap();
@@ -324,6 +326,9 @@ mod tests {
             error: String::new(),
         };
         all.insert(edit.clone()).unwrap();
+        assert!(all.active(1, tmp.to_str().unwrap()));
+        assert!(!all.active(1, &path[..path.len() - 1]));
+        assert!(!all.active(2, tmp.to_str().unwrap()));
         let task = tokio::spawn(watch(
             None,
             all.clone(),

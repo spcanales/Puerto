@@ -373,6 +373,7 @@ fn main() {
             credentials::remove,
             identity,
             files::list,
+            files::name_item,
             files::upload,
             files::download,
             files::delete_files,
