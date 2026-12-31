@@ -151,7 +151,9 @@ El paquete de Apple Silicon se publica de forma independiente de los otros cinco
 
 Apple Silicon usa `macos-26`. **Vigilar cola de Apple Silicon** consulta en paralelo el trabajo del intento actual. Si sigue en cola **5 minutos** después de su creación, sin equipo asignado ni pasos ejecutados, solicita un Mac Intel (`macos-15-intel`) para compilar `aarch64-apple-darwin`. El respaldo también se activa si GitHub da por fallida o cancelada la asignación antes de ese plazo. El tiempo de compilación y las pruebas quedan fuera de la espera.
 
-El respaldo ejecuta las pruebas en Intel y verifica la arquitectura ARM64, la versión, el identificador y la firma de la app extraída del ZIP. Si después arranca el Mac ARM64, ambos trabajos guardan artefactos separados. El primero que termina correctamente puede publicar el ZIP sin esperar al otro. Se conserva el primer ZIP publicado y cualquier fallo queda visible en Actions.
+El respaldo ejecuta las pruebas en Intel y verifica la arquitectura ARM64, la versión, el identificador y la firma de la app extraída del ZIP. Cuando ambos Mac compilan para Apple Silicon, cada uno consulta cada 10 segundos el estado del otro en el mismo intento. Al confirmar que uno terminó correctamente y subió el ZIP a Actions, el otro detiene el compilador y sus procesos hijos, omite la subida y deja la publicación al ganador. Si aún estaba en cola, omite la compilación al recibir un equipo.
+
+La cancelación del trabajo redundante aparece como un aviso en el registro y permite que el flujo termine correctamente. Un error de compilación, de subida o de consulta a GitHub deja que el otro Mac siga trabajando. Si ambos ZIP llegan a la vez, se conserva el primero publicado. La compilación para Mac Intel (`x86_64`) es independiente.
 
 Si otro workflow crea el release con [`GITHUB_TOKEN`](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow), inicia **Publicar Puerto** con `workflow_dispatch` después de publicarlo.
 
