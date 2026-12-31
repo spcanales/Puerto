@@ -1,4 +1,5 @@
 mod askpass;
+mod conflict;
 mod credentials;
 mod editing;
 mod files;
@@ -316,7 +317,14 @@ fn main() {
                 "Puerto",
                 true,
                 &[
-                    &Pre::about(a, Some("Acerca de Puerto"), None)?,
+                    &Pre::about(
+                        a,
+                        Some("Acerca de Puerto"),
+                        Some(tauri::menu::AboutMetadata {
+                            credits: Some("by sp001".into()),
+                            ..Default::default()
+                        }),
+                    )?,
                     &Pre::separator(a)?,
                     &Pre::hide(a, Some("Ocultar Puerto"))?,
                     &Pre::quit(a, Some("Salir de Puerto"))?,
@@ -374,6 +382,7 @@ fn main() {
             files::list,
             files::name_item,
             files::transfer_action,
+            conflict::resolve_conflict,
             files::upload,
             files::download,
             files::delete_files,

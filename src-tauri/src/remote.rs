@@ -169,7 +169,7 @@ pub struct Remote {
     atomic: bool,
     process: Process,
     pub progress: transfer::Progress,
-    control: Option<transfer::Control>,
+    pub control: Option<transfer::Control>,
 }
 impl Remote {
     pub fn can_replace(&self) -> bool {
@@ -343,7 +343,14 @@ impl Remote {
             entries,
         })
     }
-    async fn attrs(&self, path: &str) -> Res<Option<Attr>> {
+    pub fn reserve_copy(&self, path: &Path) -> Res<transfer::Reservation> {
+        self.process
+            .view
+            .transfers
+            .paths
+            .reserve(vec![path.to_owned()], true)
+    }
+    pub async fn attrs(&self, path: &str) -> Res<Option<Attr>> {
         self.checkpoint().await?;
         match self.client.lstat(path).await {
             Ok(a) => Ok(Some(a.attrs)),
@@ -477,8 +484,24 @@ impl Remote {
         result
     }
     pub async fn download(&self, remote: &str, dest: &Path, overwrite: bool) -> Res<Hash> {
+        let existing = if overwrite {
+            conflict::local_info(dest)?
+        } else {
+            None
+        };
+        self.download_checked(remote, dest, existing.as_ref()).await
+    }
+    pub async fn download_checked(
+        &self,
+        remote: &str,
+        dest: &Path,
+        existing: Option<&fs::Metadata>,
+    ) -> Res<Hash> {
+        use std::os::unix::fs::MetadataExt;
         self.checkpoint().await?;
-        let tmp = dest.with_file_name(format!(".puerto-{}.part", Uuid::new_v4()));
+        let parent = dest.parent().ok_or("Falta la carpeta de destino.")?;
+        let directory = parent.canonicalize().map_err(err)?;
+        let tmp = directory.join(format!(".puerto-{}.part", Uuid::new_v4()));
         let mut file = File::options()
             .write(true)
             .create_new(true)
@@ -490,10 +513,23 @@ impl Remote {
             let hash = self.copy_to(remote, &mut file).await?;
             file.sync_all().await.map_err(err)?;
             self.checkpoint().await?;
-            if overwrite {
-                tokio::fs::rename(&tmp, dest).await.map_err(err)?
+            if parent.canonicalize().map_err(err)? != directory {
+                return Err("La carpeta de descarga cambió.".into());
+            }
+            let target = directory.join(dest.file_name().ok_or("Nombre no válido.")?);
+            if let Some(before) = existing {
+                let now = target.symlink_metadata().map_err(err)?;
+                if !now.is_file()
+                    || before.dev() != now.dev()
+                    || before.ino() != now.ino()
+                    || before.len() != now.len()
+                    || before.modified().ok() != now.modified().ok()
+                {
+                    return Err("El archivo local cambió. Se conservó la versión actual.".into());
+                }
+                tokio::fs::rename(&tmp, &target).await.map_err(err)?
             } else {
-                tokio::fs::hard_link(&tmp, dest).await.map_err(|e| {
+                tokio::fs::hard_link(&tmp, &target).await.map_err(|e| {
                     if e.kind() == std::io::ErrorKind::AlreadyExists {
                         "Ya existe en la carpeta de descarga.".to_string()
                     } else {
@@ -558,6 +594,17 @@ impl Remote {
     ) -> Res<Hash> {
         self.checkpoint().await?;
         let old = self.attrs(remote).await?;
+        self.upload_checked(local, remote, old, expected).await
+    }
+    // None is a create-only operation, even if a new file appears during the copy.
+    pub async fn upload_checked(
+        &self,
+        local: &Path,
+        remote: &str,
+        old: Option<Attr>,
+        expected: Option<(Hash, Hash)>,
+    ) -> Res<Hash> {
+        self.checkpoint().await?;
         if old.as_ref().is_some_and(|a| !a.file_type().is_file()) {
             return Err("El destino es una carpeta o un enlace.".into());
         }

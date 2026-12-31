@@ -1,4 +1,5 @@
 use super::*;
+use crate::conflict::{local_info, Batch, Resolution};
 use crate::remote::{join, leaf, Browser, Entry, Listing, Remote};
 use std::path::Path;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -84,6 +85,7 @@ pub fn transfer_action(
 pub struct Report {
     pub cancelled: bool,
     done: usize,
+    pub skipped: usize,
     errors: Vec<String>,
 }
 impl Report {
@@ -298,71 +300,141 @@ fn publish_dir(tmp: &Path, dest: &Path) -> Res<()> {
     }
     Ok(())
 }
-async fn download_dir(remote: &Remote, nodes: &[Node], dest: &Path) -> Res<usize> {
-    let root = nodes[0].path()?;
-    let tmp = dest.with_file_name(format!(".puerto-{}.part", Uuid::new_v4()));
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&tmp)
-        .map_err(err)?;
+fn local_path(node: &Node, root: &Path, dest: &Path) -> Res<PathBuf> {
+    Ok(dest.join(Path::new(&node.path()?).strip_prefix(root).map_err(err)?))
+}
+
+// The picker returns a canonical base. Never follow a link introduced in a merged tree.
+fn check_parent(path: &Path) -> Res<()> {
+    let parent = path.parent().ok_or("Falta la carpeta de descarga.")?;
+    if parent.canonicalize().map_err(err)? != parent {
+        return Err("La carpeta de descarga cambió o contiene un enlace.".into());
+    }
+    Ok(())
+}
+
+async fn download_file(
+    remote: &Remote,
+    node: &Node,
+    local: &Path,
+    root: bool,
+    batch: &mut Batch,
+    report: &mut Report,
+) -> Res<()> {
+    let path = node.path()?;
+    remote.progress.begin(&path);
+    check_parent(local)?;
+    let mut target = local;
+    let mut old = local_info(local)?;
+    let resolution;
+    if let Some(info) = &old {
+        let size = info.is_file().then(|| info.len());
+        resolution = batch
+            .resolve(remote, local, node.entry.bytes, size, root)
+            .await?;
+        match &resolution {
+            Resolution::Skip => {
+                report.skipped += 1;
+                remote.progress.skip(node.entry.bytes);
+                return Ok(());
+            }
+            Resolution::Overwrite => (),
+            Resolution::Rename(name, _guard) => {
+                target = name;
+                old = None;
+            }
+        }
+    }
+    remote.check_dir(&node.parent).await?;
+    remote.check_entry(&path, &node.entry).await?;
+    check_parent(target)?;
+    remote.download_checked(&path, target, old.as_ref()).await?;
+    if root {
+        report.done += 1;
+    }
+    remote.progress.finish();
+    Ok(())
+}
+
+async fn download_dir(
+    remote: &Remote,
+    nodes: &[Node],
+    dest: &Path,
+    batch: &mut Batch,
+    report: &mut Report,
+) -> Res<usize> {
+    let root = PathBuf::from(nodes[0].path()?);
+    check_parent(dest)?;
+    let staging = match local_info(dest)? {
+        Some(info) if info.is_dir() => None,
+        Some(_) => return Err("El destino no es una carpeta normal.".into()),
+        None => {
+            let tmp = dest.with_file_name(format!(".puerto-{}.part", Uuid::new_v4()));
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&tmp)
+                .map_err(err)?;
+            Some(tmp)
+        }
+    };
+    let base = staging.as_deref().unwrap_or(dest);
     let result = async {
-        let mut skipped = 0;
+        let mut links = 0;
         for node in &nodes[1..] {
             if node.entry.link {
-                skipped += 1;
+                links += 1;
                 continue;
             }
             remote.checkpoint().await?;
             let path = node.path()?;
-            remote.progress.begin(&path);
-            let rel = Path::new(&path).strip_prefix(&root).map_err(err)?;
-            let local = tmp.join(rel);
+            let local = local_path(node, &root, base)?;
             if node.entry.dir {
-                fs::DirBuilder::new()
-                    .mode(0o700)
-                    .create(&local)
-                    .map_err(|e| format!("{path} · {e}"))?;
+                remote.progress.begin(&path);
+                check_parent(&local)?;
+                match local_info(&local)? {
+                    Some(info) if info.is_dir() => (),
+                    Some(_) => {
+                        return Err(format!("{path} · El destino no es una carpeta normal."))
+                    }
+                    None => fs::DirBuilder::new()
+                        .mode(0o700)
+                        .create(&local)
+                        .map_err(|e| format!("{path} · {e}"))?,
+                }
+                remote.progress.finish();
             } else {
-                remote.check_dir(&node.parent).await?;
-                remote.check_entry(&path, &node.entry).await?;
-                remote
-                    .download(&path, &local, false)
+                download_file(remote, node, &local, false, batch, report)
                     .await
                     .map_err(|e| format!("{path} · {e}"))?;
             }
-            remote.progress.finish();
         }
         remote.checkpoint().await?;
-        publish_dir(&tmp, dest)?;
-        Ok(skipped)
+        if let Some(tmp) = &staging {
+            publish_dir(tmp, dest)?;
+        }
+        Ok(links)
     }
     .await;
-    if result.is_err() {
-        let _ = tokio::fs::remove_dir_all(&tmp).await;
+    if let (Err(_), Some(tmp)) = (&result, staging) {
+        let _ = tokio::fs::remove_dir_all(tmp).await;
     }
     result
 }
 
 #[cfg(test)]
-async fn download_into(
-    remote: &Remote,
-    dir: &str,
-    items: &[Entry],
-    dest: &Path,
-    single: bool,
-) -> Report {
-    download_batch(remote, dir, items, dest, single, None).await
+async fn download_into(remote: &Remote, dir: &str, items: &[Entry], dest: &Path) -> Report {
+    download_batch(remote, dir, items, &dest.canonicalize().unwrap(), None).await
 }
 async fn download_batch(
     remote: &Remote,
     dir: &str,
     items: &[Entry],
     dest: &Path,
-    single: bool,
     tx: Option<Channel<transfer::Update>>,
 ) -> Report {
     let mut report = Report::default();
     let mut plans = vec![];
+    let mut paths = Vec::new();
     let mut bytes = 0u64;
     let mut count = 0;
     for item in items {
@@ -370,21 +442,14 @@ async fn download_batch(
             report.cancelled = true;
             return report;
         }
-        let local = if single {
-            dest.to_owned()
-        } else {
-            dest.join(&item.name)
-        };
-        if !single && local.symlink_metadata().is_ok() {
-            report.record(
-                &item.name,
-                Err("Ya existe en la carpeta local. Se omitió.".into()),
-            );
-            continue;
-        }
+        let local = dest.join(&item.name);
         match snapshot(remote, dir, item).await {
             Ok(nodes) => {
+                let root = PathBuf::from(dir).join(&item.name);
                 for node in &nodes {
+                    if let Ok(path) = local_path(node, &root, &local) {
+                        paths.push(path);
+                    }
                     if !node.entry.link {
                         count += 1;
                         if !node.entry.dir {
@@ -401,37 +466,37 @@ async fn download_batch(
             Err(e) => report.record(&item.name, Err(e)),
         }
     }
+    let mut batch = Batch::new(false, paths.into_iter());
     remote.progress.start(tx, bytes, count);
     for (item, local, nodes) in plans {
         if remote.checkpoint().await.is_err() {
             report.cancelled = true;
             break;
         }
-        let result = async {
-            let path = join(dir, &item.name)?;
-            remote.progress.begin(&path);
-            if item.dir {
-                let skipped = download_dir(remote, &nodes, &local).await?;
-                if skipped > 0 {
-                    report.errors.push(format!(
-                        "{} · Se omitieron {skipped} enlaces simbólicos.",
-                        item.name
-                    ));
-                }
-            } else {
-                remote.check_dir(dir).await?;
-                remote.check_entry(&path, item).await?;
-                remote.download(&path, &local, single).await?;
+        let result = if item.dir {
+            remote.progress.begin(&local.to_string_lossy());
+            download_dir(remote, &nodes, &local, &mut batch, &mut report)
+                .await
+                .map(|links| {
+                    if links > 0 {
+                        report.errors.push(format!(
+                            "{} · Se omitieron {links} enlaces simbólicos.",
+                            item.name
+                        ));
+                    }
+                    report.done += 1;
+                    remote.progress.finish();
+                })
+        } else {
+            download_file(remote, &nodes[0], &local, true, &mut batch, &mut report).await
+        };
+        if let Err(e) = result {
+            if remote.cancelled() {
+                report.cancelled = true;
+                break;
             }
-            remote.progress.finish();
-            Ok(())
+            report.record(&item.name, Err(e));
         }
-        .await;
-        if result.is_err() && remote.cancelled() {
-            report.cancelled = true;
-            break;
-        }
-        report.record(&item.name, result);
     }
     report
 }
@@ -456,34 +521,25 @@ pub async fn download(
             return Err("No se descargan enlaces simbólicos.".into());
         }
     }
-    let single = items.len() == 1 && !items[0].dir;
-    let name = items[0].name.clone();
+    // The native Save panel asks to replace before Puerto can offer all three choices.
     let selected = tauri::async_runtime::spawn_blocking(move || {
-        if single {
-            app.dialog().file().set_file_name(name).blocking_save_file()
-        } else {
-            app.dialog()
-                .file()
-                .set_title("Elegir carpeta de descarga")
-                .blocking_pick_folder()
-        }
+        app.dialog()
+            .file()
+            .set_title("Elegir carpeta de descarga")
+            .blocking_pick_folder()
     })
     .await
     .map_err(err)?;
     let Some(file) = selected else {
         return Ok(Report::default());
     };
-    let dest = file.into_path().map_err(err)?;
+    let dest = file.into_path().map_err(err)?.canonicalize().map_err(err)?;
     let ticket = browser.transfers.start(transfer_id)?;
     browser.check()?;
     let sources = remote_paths(&dir, &items)?;
     let name = sources[0].to_string_lossy().into_owned();
     let _sources = browser.transfers.paths.reserve(sources, false)?;
-    let targets = if single {
-        vec![dest.clone()]
-    } else {
-        items.iter().map(|item| dest.join(&item.name)).collect()
-    };
+    let targets: Vec<_> = items.iter().map(|item| dest.join(&item.name)).collect();
     let _targets = transfer::local_paths(&targets, true)?;
     let Some(_slot) = ticket.acquire(&progress, &name).await? else {
         return Ok(Report {
@@ -498,7 +554,7 @@ pub async fn download(
         })
         .map_err(err)?;
     let remote = browser.connect().await?.controlled(&ticket);
-    Ok(download_batch(&remote, &dir, &items, &dest, single, Some(progress)).await)
+    Ok(download_batch(&remote, &dir, &items, &dest, Some(progress)).await)
 }
 
 fn remote_paths(dir: &str, items: &[Entry]) -> Res<Vec<PathBuf>> {
@@ -602,9 +658,10 @@ mod tests {
     #[tokio::test]
     async fn selection_roundtrip() {
         let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
         let dest = root.join("descargas");
         fs::create_dir_all(&dest).unwrap();
-        let root = root.canonicalize().unwrap();
         let dir = root.to_str().unwrap();
         let names = vec!["a*[1] ?.txt".to_string(), "á dos.pdf".to_string()];
         let content = vec![31u8; 825_100];
@@ -621,13 +678,13 @@ mod tests {
             .filter(|e| names.contains(&e.name))
             .cloned()
             .collect();
-        let report = download_into(&remote, dir, &items, &dest, false).await;
+        let report = download_into(&remote, dir, &items, &dest).await;
         assert_eq!(report.done, 2, "{report:?}");
         for name in &names {
             assert_eq!(fs::read(dest.join(name)).unwrap(), content)
         }
         fs::write(dest.join(&names[0]), "original").unwrap();
-        let skip = download_into(&remote, dir, &items, &dest, false).await;
+        let skip = download_into(&remote, dir, &items, &dest).await;
         assert_eq!(skip.errors.len(), 2);
         assert_eq!(fs::read(dest.join(&names[0])).unwrap(), b"original");
         for item in &found.entries {
@@ -693,7 +750,7 @@ mod tests {
         let other = entry(&remote, dir, "suelto").await;
         let items = [folder.clone(), other];
         let dest = root.join("descargas");
-        let report = download_into(&remote, dir, &items, &dest, false).await;
+        let report = download_into(&remote, dir, &items, &dest).await;
         assert_eq!(report.done, 2, "{report:?}");
         assert!(report.errors.is_empty());
         assert_eq!(
@@ -706,7 +763,7 @@ mod tests {
         );
         assert!(dest.join("Proyecto 01/nivel/otra/vacia").is_dir());
         assert_eq!(fs::read(dest.join("suelto")).unwrap(), b"otro");
-        let skipped = download_into(&remote, dir, &items, &dest, false).await;
+        let skipped = download_into(&remote, dir, &items, &dest).await;
         assert_eq!(skipped.errors.len(), 2);
         let plan = snapshot(&remote, dir, &folder).await.unwrap();
         fs::write(path.join("nivel/nuevo"), "nuevo").unwrap();
@@ -735,7 +792,18 @@ mod tests {
         let plan = snapshot(&remote, dir, &f).await.unwrap();
         assert_eq!(plan.len(), 3);
         let local = root.join("copia");
-        assert_eq!(download_dir(&remote, &plan, &local).await.unwrap(), 2);
+        assert_eq!(
+            download_dir(
+                &remote,
+                &plan,
+                &local,
+                &mut Batch::new(false, std::iter::empty()),
+                &mut Report::default()
+            )
+            .await
+            .unwrap(),
+            2
+        );
         assert_eq!(fs::read_dir(local).unwrap().count(), 0);
         delete_snapshot(&remote, &plan).await.unwrap();
         assert!(!root.join("carpeta").exists());
@@ -781,7 +849,7 @@ mod tests {
             .await
             .unwrap();
         let folder = entry(&remote, &root, &name).await;
-        let r = download_into(&remote, &root, std::slice::from_ref(&folder), &dest, false).await;
+        let r = download_into(&remote, &root, std::slice::from_ref(&folder), &dest).await;
         assert_eq!(r.done, 1, "{r:?}");
         assert_eq!(
             fs::read(dest.join(&name).join("sub/.nuevo")).unwrap(),
@@ -828,7 +896,7 @@ mod tests {
             entry(remote, dir, &name).await,
             entry(remote, dir, single.file_name().unwrap().to_str().unwrap()).await,
         ];
-        let result = download_into(remote, dir, &items, &dest, false).await;
+        let result = download_into(remote, dir, &items, &dest).await;
         assert_eq!(result.done, 2, "{result:?}");
         let p = remote.progress.current();
         assert_eq!(
@@ -920,7 +988,7 @@ mod tests {
                         entry(&remote, root, "source").await,
                         entry(&remote, root, "later").await,
                     ];
-                    download_batch(&remote, root, &items, &dir, false, Some(tx)).await
+                    download_batch(&remote, root, &items, &dir, Some(tx)).await
                 }
             };
             tokio::pin!(batch);
@@ -942,9 +1010,179 @@ mod tests {
         }
         let remote = view.connect().await.unwrap();
         let item = entry(&remote, root, "source").await;
-        let result = download_into(&remote, root, &[item], &dir, false).await;
+        let result = download_into(&remote, root, &[item], &dir).await;
         assert_eq!(result.done, 1);
         assert_eq!(fs::read(dir.join("source/child")).unwrap(), b"content");
         fs::remove_dir_all(tmp).unwrap();
+    }
+    // Exercise actual SFTP I/O and the same channel/answer pair used by the webview.
+    async fn conflict_roundtrip(socket: &str, upload: bool, choice: &'static str) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let view = Browser::new("conflicts".into(), socket.into());
+        let ticket = view.transfers.start("batch".into()).unwrap();
+        let remote = view.connect().await.unwrap().controlled(&ticket);
+        let tmp = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir_all(&tmp).unwrap();
+        let tmp = tmp.canonicalize().unwrap();
+        let local = tmp.join("local");
+        fs::create_dir_all(local.join("tree/sub")).unwrap();
+        let dir = if socket == "local-fixture" {
+            tmp.to_string_lossy().into_owned()
+        } else {
+            remote.scan(".").await.unwrap().path
+        };
+        let name = Uuid::new_v4().to_string();
+        let server = join(&dir, &name).unwrap();
+        remote.ensure_folder(&server).await.unwrap();
+        remote
+            .ensure_folder(&join(&server, "tree").unwrap())
+            .await
+            .unwrap();
+        remote
+            .ensure_folder(&format!("{server}/tree/sub"))
+            .await
+            .unwrap();
+        let scratch = tmp.join("temp");
+        let names = ["a.txt", "tree/sub/.config", "tree/sub/b.csv"];
+        for path in names.iter().chain(["a (1).txt"].iter()) {
+            fs::write(local.join(path), "mac").unwrap();
+            fs::write(&scratch, "server").unwrap();
+            remote
+                .upload(&scratch, &format!("{server}/{path}"), None)
+                .await
+                .unwrap();
+        }
+        let seen = Arc::new(AtomicUsize::new(0));
+        let check = seen.clone();
+        let jobs = view.transfers.clone();
+        let channel = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                let data: serde_json::Value = serde_json::from_str(&json).unwrap();
+                let q = &data["conflict"];
+                if !q.is_null() {
+                    let i = check.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(q["suggested"], "a (2).txt");
+                    assert_eq!(q["incoming"], if upload { 3 } else { 6 });
+                    assert_eq!(q["existing"], if upload { 6 } else { 3 });
+                    assert_eq!(q["replaceable"], true);
+                    if choice == "cancel" {
+                        jobs.action("batch", "cancel").unwrap();
+                    } else {
+                        let mut reply =
+                            serde_json::json!({"choice":choice,"all":true,"token":"stale"});
+                        assert!(jobs
+                            .answer("batch", serde_json::from_value(reply.clone()).unwrap())
+                            .is_err());
+                        reply["token"] = q["token"].clone();
+                        if choice == "rename" {
+                            // An invalid/occupied custom name must prompt again before remembering it.
+                            if i > 0 {
+                                assert!(q["error"].is_string());
+                            }
+                            reply["name"] = ["../bad", "a (1).txt", "personal.txt"][i].into();
+                        }
+                        jobs.answer("batch", serde_json::from_value(reply).unwrap())
+                            .unwrap();
+                    }
+                }
+            }
+            Ok(())
+        });
+        let report = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            if upload {
+                let plan = transfer::Plan::read(
+                    || Ok(()),
+                    &server,
+                    vec![local.join("a.txt"), local.join("tree")],
+                )
+                .unwrap();
+                plan.send(&remote, Some(channel), &Default::default(), 1)
+                    .await
+            } else {
+                let items = [
+                    entry(&remote, &server, "a.txt").await,
+                    entry(&remote, &server, "tree").await,
+                ];
+                download_batch(&remote, &server, &items, &local, Some(channel)).await
+            }
+        })
+        .await
+        .unwrap();
+        assert!(report.errors.is_empty(), "{report:?}");
+        assert_eq!(report.cancelled, choice == "cancel");
+        assert_eq!(
+            seen.load(Ordering::SeqCst),
+            if choice == "rename" { 3 } else { 1 }
+        );
+        assert_eq!(report.skipped, if choice == "skip" { 3 } else { 0 });
+        let progress = remote.progress.current();
+        if choice != "cancel" {
+            assert_eq!(progress.completed, progress.count);
+            assert_eq!(progress.total, progress.bytes);
+            assert_eq!(
+                progress.bytes,
+                if choice == "skip" {
+                    0
+                } else if upload {
+                    9
+                } else {
+                    18
+                }
+            );
+        }
+        let incoming = if upload { "mac" } else { "server" };
+        let original = if upload { "server" } else { "mac" };
+        let remote = view.connect().await.unwrap();
+        let read = async |path: &'static str| {
+            if upload {
+                remote
+                    .download(&format!("{server}/{path}"), &scratch, true)
+                    .await
+                    .unwrap();
+                fs::read_to_string(&scratch).unwrap()
+            } else {
+                fs::read_to_string(local.join(path)).unwrap()
+            }
+        };
+        for path in names {
+            assert_eq!(
+                read(path).await,
+                if choice == "overwrite" {
+                    incoming
+                } else {
+                    original
+                }
+            );
+        }
+        assert_eq!(read("a (1).txt").await, original);
+        if choice == "rename" {
+            for path in ["personal.txt", "tree/sub/.config (1)", "tree/sub/b (1).csv"] {
+                assert_eq!(read(path).await, incoming);
+            }
+        }
+        let folder = entry(&remote, &dir, &name).await;
+        let clean = remote;
+        delete_snapshot(&clean, &snapshot(&clean, &dir, &folder).await.unwrap())
+            .await
+            .unwrap();
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[tokio::test]
+    async fn file_conflicts_both_directions() {
+        for upload in [true, false] {
+            for choice in ["overwrite", "skip", "rename", "cancel"] {
+                conflict_roundtrip("local-fixture", upload, choice).await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "Usa el servidor SSH temporal"]
+    async fn local_ssh_channel_conflicts() {
+        let socket = std::env::var("PUERTO_SFTP_FIXTURE").unwrap();
+        for upload in [true, false] {
+            conflict_roundtrip(&socket, upload, "rename").await;
+        }
     }
 }

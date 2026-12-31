@@ -1,4 +1,5 @@
 use super::*;
+use crate::conflict::{Batch, Resolution};
 use crate::remote::{join, leaf, Remote};
 use std::{
     collections::HashSet,
@@ -17,18 +18,37 @@ enum Mode {
 }
 
 #[derive(Clone)]
-pub struct Control(watch::Sender<Mode>);
+pub struct Control {
+    mode: watch::Sender<Mode>,
+    pending: Arc<conflict::Pending>,
+}
 impl Control {
+    pub async fn decide(
+        &self,
+        progress: &Progress,
+        question: conflict::Conflict,
+    ) -> Res<conflict::Answer> {
+        let mut mode = self.mode.subscribe();
+        let answer = self.pending.ask(progress, question)?;
+        let response = tokio::select! {
+            _ = mode.wait_for(|m| *m == Mode::Cancelled) => Err("Transferencia cancelada.".into()),
+            result = answer => result.map_err(err),
+        };
+        progress.question(None)?;
+        self.checkpoint().await?;
+        response
+    }
+
     pub fn cancelled(&self) -> bool {
-        *self.0.borrow() == Mode::Cancelled
+        *self.mode.borrow() == Mode::Cancelled
     }
     pub async fn checkpoint(&self) -> Res<()> {
-        let mode = *self.0.borrow();
+        let mode = *self.mode.borrow();
         if mode == Mode::Running {
             return Ok(());
         }
         if mode == Mode::Paused {
-            let mut rx = self.0.subscribe();
+            let mut rx = self.mode.subscribe();
             // Recheck the current value as well as future notifications.
             if *rx.wait_for(|m| *m != Mode::Paused).await.map_err(err)? == Mode::Running {
                 return Ok(());
@@ -38,7 +58,7 @@ impl Control {
     }
     // Used only by the blocking Finder directory walk.
     pub fn scan_checkpoint(&self) -> Res<()> {
-        if *self.0.borrow() == Mode::Running {
+        if *self.mode.borrow() == Mode::Running {
             return Ok(());
         }
         tokio::runtime::Handle::current().block_on(self.checkpoint())
@@ -80,7 +100,7 @@ impl Ticket {
         tx: &Channel<Update>,
         name: &str,
     ) -> Res<Option<tokio::sync::SemaphorePermit<'_>>> {
-        let mut changes = self.control.0.subscribe();
+        let mut changes = self.control.mode.subscribe();
         let mut queued = false;
         loop {
             let mode = *changes.borrow_and_update();
@@ -119,13 +139,21 @@ impl Transfers {
         if jobs.contains_key(&key) {
             return Err("Identificador de transferencia repetido.".into());
         }
-        let control = Control(watch::channel(Mode::Running).0);
+        let control = Control {
+            mode: watch::channel(Mode::Running).0,
+            pending: Default::default(),
+        };
         jobs.insert(key.clone(), control.clone());
         Ok(Ticket {
             owner: self.clone(),
             key,
             control,
         })
+    }
+    pub fn answer(&self, key: &str, answer: conflict::Answer) -> Res<()> {
+        let jobs = self.jobs.lock().map_err(err)?;
+        let control = jobs.get(key).ok_or("La transferencia ya terminó.")?;
+        control.pending.answer(answer)
     }
     pub fn action(&self, key: &str, action: &str) -> Res<()> {
         let jobs = self.jobs.lock().map_err(err)?;
@@ -139,12 +167,12 @@ impl Transfers {
         if control.cancelled() {
             return Err("La transferencia se está cancelando.".into());
         }
-        control.0.send_replace(mode);
+        control.mode.send_replace(mode);
         Ok(())
     }
     pub fn cancel(&self) {
         for control in self.jobs.lock().unwrap().values() {
-            control.0.send_replace(Mode::Cancelled);
+            control.mode.send_replace(Mode::Cancelled);
         }
     }
 }
@@ -212,6 +240,7 @@ pub fn local_paths(paths: &[PathBuf], write: bool) -> Res<Reservation> {
 
 #[derive(Clone, Default, Serialize, Debug)]
 pub struct Update {
+    pub conflict: Option<conflict::Conflict>,
     pub queued: bool,
     pub name: String,
     pub bytes: u64,
@@ -243,6 +272,25 @@ impl Meter {
 #[derive(Default)]
 pub struct Progress(Mutex<Meter>);
 impl Progress {
+    pub fn question(&self, conflict: Option<conflict::Conflict>) -> Res<()> {
+        let (mut update, tx) = {
+            let m = self.0.lock().map_err(err)?;
+            (
+                m.update.clone(),
+                m.output
+                    .clone()
+                    .ok_or("No hay un canal para confirmar el reemplazo.")?,
+            )
+        };
+        update.conflict = conflict;
+        tx.send(update).map_err(err)
+    }
+    pub fn skip(&self, bytes: u64) {
+        let mut m = self.0.lock().unwrap();
+        m.update.total = m.update.total.saturating_sub(bytes);
+        m.update.completed += 1;
+        m.publish(true);
+    }
     pub fn start(&self, tx: Option<Channel<Update>>, total: u64, count: usize) {
         let mut m = self.0.lock().unwrap();
         m.update = Update {
@@ -356,7 +404,7 @@ impl Plan {
         Ok(plan)
     }
     pub fn message(&self, dir: &str) -> String {
-        let mut text=format!("¿Subir a {dir}?\n\n{} archivos · {} carpetas · {} bytes\nLas carpetas se combinarán y los archivos con el mismo nombre se reemplazarán. Se incluyen los ocultos.",self.files,self.folders,self.bytes);
+        let mut text=format!("¿Subir a {dir}?\n\n{} archivos · {} carpetas · {} bytes\nLas carpetas se combinarán. Si un archivo ya existe, podrás elegir qué hacer. Se incluyen los ocultos.",self.files,self.folders,self.bytes);
         if self.skipped > 0 {
             text.push_str(&format!(
                 "\nSe omitirán {} enlaces o archivos especiales.",
@@ -380,6 +428,7 @@ impl Plan {
     ) -> files::Report {
         let mut result = files::Report::default();
         remote.progress.start(tx, self.bytes, self.entries.len());
+        let mut batch = Batch::new(true, self.entries.iter().map(|n| PathBuf::from(&n.dest)));
         let mut failed: Option<&str> = None;
         for node in &self.entries {
             if remote.checkpoint().await.is_err() {
@@ -395,7 +444,20 @@ impl Plan {
             }
             failed = None;
             remote.progress.begin(&node.dest);
-            let res = node.send(remote, edits, id).await;
+            let res = node
+                .send(
+                    remote,
+                    edits,
+                    id,
+                    &mut batch,
+                    self.roots.contains(&node.dest),
+                )
+                .await;
+            if matches!(res, Ok(false)) {
+                result.skipped += 1;
+                remote.progress.skip(node.meta.len());
+                continue;
+            }
             if res.is_ok() {
                 remote.progress.finish();
             } else if node.dir {
@@ -405,13 +467,20 @@ impl Plan {
                 result.cancelled = true;
                 break;
             }
-            result.record(&node.dest, res);
+            result.record(&node.dest, res.map(|_| ()));
         }
         result
     }
 }
 impl Local {
-    async fn send(&self, remote: &Remote, edits: &editing::Edits, id: u32) -> Res<()> {
+    async fn send(
+        &self,
+        remote: &Remote,
+        edits: &editing::Edits,
+        id: u32,
+        batch: &mut Batch,
+        root: bool,
+    ) -> Res<bool> {
         remote.checkpoint().await?;
         let parent = self.dest.rsplit_once('/').ok_or("Ruta no válida.")?.0;
         remote
@@ -427,16 +496,35 @@ impl Local {
             return Err("El elemento local cambió desde la selección.".into());
         }
         if self.dir {
-            remote.ensure_folder(&self.dest).await
-        } else {
-            if edits.active(id, &self.dest) {
-                return Err("Archivo en edición.".into());
+            remote.ensure_folder(&self.dest).await?;
+            return Ok(true);
+        }
+        let mut old = remote.attrs(&self.dest).await?;
+        let copy;
+        let mut target = self.dest.as_str();
+        if let Some(attrs) = &old {
+            let existing = attrs.file_type().is_file().then(|| attrs.len());
+            copy = batch
+                .resolve(remote, Path::new(target), m.len(), existing, root)
+                .await?;
+            match &copy {
+                Resolution::Skip => return Ok(false),
+                Resolution::Overwrite => (),
+                Resolution::Rename(path, _guard) => {
+                    target = path.to_str().ok_or("Nombre no válido.")?;
+                    old = None;
+                    remote.progress.begin(target);
+                }
             }
             remote
-                .upload(&self.path, &self.dest, None)
-                .await
-                .map(|_| ())
+                .check_dir(if parent.is_empty() { "/" } else { parent })
+                .await?;
         }
+        if edits.active(id, target) {
+            return Err("Archivo en edición.".into());
+        }
+        remote.upload_checked(&self.path, target, old, None).await?;
+        Ok(true)
     }
 }
 
@@ -470,7 +558,8 @@ mod tests {
         remote.progress.start(Some(tx), plan.bytes, 1);
         remote.progress.0.lock().unwrap().last = None;
         let node = &plan.entries[0];
-        assert!(node.send(&remote, &Default::default(), 1).await.is_err());
+        assert!(remote.upload(&node.path, &node.dest, None).await.is_err());
+        assert!(view.check().is_err());
         assert_eq!(fs::read(target).unwrap(), b"antes");
         assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
         fs::remove_dir_all(tmp).unwrap();
