@@ -1,12 +1,14 @@
 import hashlib
 import json
 import os
+import signal
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from scripts import arm64_build
 from scripts.release import PACKAGES, SUMS, Release, jobs, main, publish, version, watch_apple
 
 
@@ -34,6 +36,66 @@ class FakeRelease(Release):
             assert file.name == SUMS and "--clobber" in args
         self.remote[file.name] = file.read_bytes()
         self.writes.append(file.name)
+
+
+class ArmBuildTests(unittest.TestCase):
+    env = dict(GITHUB_REPOSITORY="example/puerto", GITHUB_RUN_ID="42",
+               GITHUB_RUN_ATTEMPT="2", TARGET="all")
+
+    def state(self, mode, jobs):
+        with patch.dict(os.environ, self.env), patch("scripts.arm64_build.subprocess.check_output") as api:
+            api.return_value = json.dumps({"jobs": jobs})
+            state = arm64_build.peer_state(mode)
+            api.assert_called_once_with(
+                ["gh", "api", "repos/example/puerto/actions/runs/42/attempts/2/jobs"], timeout=8)
+            return state
+
+    def test_cancel_only_for_successful_peer_with_uploaded_zip(self):
+        for mode, name in [("native", "Compilar ARM64 desde Intel (macos-arm64, macos-26, macos, arm64)"),
+                           ("cross", "Compilar macos-arm64")]:
+            peer = dict(name=name, status="completed", conclusion="success",
+                        steps=[dict(name="Guardar paquete macos-arm64", conclusion="success")])
+            self.assertEqual(self.state(mode, [peer]), "ready")
+            for changes in [dict(status="in_progress"), dict(conclusion="failure"),
+                            dict(conclusion="cancelled"), dict(steps=[]),
+                            dict(steps=[dict(name="Guardar paquete macos-arm64", conclusion="skipped")]),
+                            dict(name="Compilar macos-x86_64")]:
+                self.assertNotEqual(self.state(mode, [dict(peer, **changes)]), "ready")
+            self.assertEqual(self.state(mode, [peer, peer]), "waiting")
+            self.assertEqual(self.state(mode, []), "waiting")
+
+    def test_manual_cross_and_retry_on_api_failure(self):
+        with patch.dict(os.environ, self.env), patch("scripts.arm64_build.subprocess.check_output") as api:
+            api.side_effect = subprocess.TimeoutExpired("gh", 8)
+            self.assertEqual(arm64_build.peer_state("native"), "waiting")
+            os.environ["TARGET"] = "macos-arm64-cross"
+            self.assertEqual(arm64_build.peer_state("cross"), "alone")
+            self.assertEqual(api.call_count, 1)
+
+    def test_late_runner_skips_compiler_and_errors_stay_visible(self):
+        with patch.object(arm64_build, "peer_state", return_value="ready"), \
+                patch("scripts.arm64_build.subprocess.Popen") as spawn:
+            self.assertFalse(arm64_build.build("native", ["unused"]))
+            spawn.assert_not_called()
+        with patch.object(arm64_build, "peer_state", return_value="alone"):
+            self.assertTrue(arm64_build.build("native", ["true"]))
+            with self.assertRaises(subprocess.CalledProcessError):
+                arm64_build.build("cross", ["false"])
+
+    def test_interrupts_only_own_build_group(self):
+        with patch.object(arm64_build, "peer_state", side_effect=["waiting", "ready"]), \
+                patch.object(arm64_build.subprocess, "Popen") as spawn, \
+                patch.object(arm64_build.os, "killpg") as signal_group, \
+                patch.object(arm64_build.time, "sleep"), patch.dict(os.environ, GH_TOKEN="test"):
+            child = spawn.return_value
+            child.pid = 7
+            child.wait.side_effect = [subprocess.TimeoutExpired("cargo", 10), 0]
+            child.poll.return_value = None
+            self.assertFalse(arm64_build.build("cross", ["cargo"]))
+            self.assertTrue(spawn.call_args.kwargs["start_new_session"])
+            self.assertNotIn("GH_TOKEN", spawn.call_args.kwargs["env"])
+            self.assertEqual([c.args for c in signal_group.call_args_list],
+                             [(7, signal.SIGTERM), (7, signal.SIGKILL)])
 
 
 class AppleQueueTests(unittest.TestCase):
