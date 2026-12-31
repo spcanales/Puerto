@@ -159,3 +159,25 @@ test('El tiempo restante usa duraciones breves y legibles en español', () => {
   assert.equal(formatRemaining(3840), '1 h 4 min')
   assert.equal(formatRemaining(90000), '1 d 1 h')
 })
+
+test('Esperar una decisión no altera la velocidad y omitir descuenta los bytes', () => {
+  let now = 0
+  const job = createTransfer('x', false, '/', 'doc', () => now)
+  job.update({ count: 3, total: 300 })
+  now += 1000
+  job.update({ bytes: 100, completed: 1 })
+  job.tick()
+  assert.equal(job.snapshot().rate, 100)
+  job.update({ conflict: { token: 't' } })
+  now += 60000
+  job.tick()
+  assert.equal(job.snapshot().rate, null)
+  assert.equal(measuring(job.snapshot()), false)
+  job.update({ conflict: null, total: 200, completed: 2 })
+  assert.equal(percentage(job.snapshot()), 50)
+  now += 1000
+  job.update({ bytes: 150 })
+  job.tick()
+  assert.equal(job.snapshot().rate, 50)
+  assert.equal(job.snapshot().remaining, 1)
+})

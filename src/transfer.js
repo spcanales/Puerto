@@ -29,6 +29,7 @@ export function measuring(info) {
     info.completed < info.count &&
     info.total > info.bytes &&
     !info.paused &&
+    !info.conflict &&
     !info.queued &&
     !info.failure
   )

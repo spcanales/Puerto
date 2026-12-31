@@ -361,7 +361,7 @@ export function Settings({ font, theme, change, close, importFile }) {
         ))}
       </div>
       <footer>
-        <small>Puerto 0.8.0 · Apple Silicon</small>
+        <small>Puerto 0.9.0 · Apple Silicon · by sp001</small>
         <span className="grow" />
         <button className="primary" onClick={close}>
           Listo

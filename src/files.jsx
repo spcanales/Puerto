@@ -147,9 +147,152 @@ function NameDialog({ item, dir, close, save }) {
   )
 }
 
+function ConflictDialog({ job, conflict, request, defer }) {
+  const ref = useRef()
+  const [name, setName] = useState(conflict.suggested)
+  const [all, setAll] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, fail] = useState(conflict.error)
+  const { path, existing, incoming, replaceable, token } = conflict
+  const original = path.split('/').pop()
+  const valid =
+    name.trim() &&
+    name !== original &&
+    !['.', '..'].includes(name) &&
+    !name.includes('/')
+  useEffect(() => {
+    const dialog = ref.current
+    dialog.showModal()
+    return () => dialog.close()
+  }, [])
+  async function decide(choice) {
+    if (busy) return
+    setBusy(true)
+    try {
+      const transferId = job.transferId
+      if (choice === 'cancel')
+        await request('transfer_action', { transferId, action: 'cancel' })
+      else
+        await request('resolve_conflict', {
+          transferId,
+          answer: {
+            token,
+            choice,
+            all,
+            name: choice === 'rename' ? name : null,
+          },
+        })
+    } catch (e) {
+      fail(String(e))
+      setBusy(false)
+    }
+  }
+  return (
+    <dialog
+      ref={ref}
+      className="modal conflict"
+      aria-labelledby="conflict-title"
+      onCancel={(e) => {
+        e.preventDefault()
+        if (!busy) defer()
+      }}
+    >
+      <header>
+        <h2 id="conflict-title">El archivo ya existe</h2>
+        <Icon title="Resolver más tarde" disabled={busy} onClick={defer}>
+          <X />
+        </Icon>
+      </header>
+      <div className="conflict-destination">
+        <strong>
+          {job.upload ? <Upload /> : <Download />}
+          {job.upload ? 'Subida al servidor' : 'Descarga al Mac'}
+        </strong>
+        <div className="scroll" title={path}>
+          {path.slice(0, -original.length)}
+          <b>{original}</b>
+        </div>
+        <small>
+          Entrante · {size(incoming)}{' '}
+          {existing != null && '  /  Actual · ' + size(existing)}
+        </small>
+      </div>
+      {!replaceable && (
+        <p>
+          {existing == null
+            ? 'El destino es una carpeta, un enlace o un archivo especial.'
+            : 'El servidor no permite reemplazar archivos de forma segura.'}{' '}
+          Puedes omitirlo o renombrar la copia.
+        </p>
+      )}
+      <label>
+        Nombre de la copia si eliges Renombrar
+        <input
+          value={name}
+          disabled={busy}
+          onChange={(e) => {
+            setName(e.target.value)
+            fail('')
+          }}
+          spellCheck={false}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && valid) decide('rename')
+          }}
+        />
+      </label>
+      {error && (
+        <p role="alert" className="error">
+          {error}
+        </p>
+      )}
+      <label className="toggle">
+        <input
+          type="checkbox"
+          checked={all}
+          disabled={busy}
+          onChange={(e) => setAll(e.target.checked)}
+        />
+        Aplicar a todos los conflictos de esta transferencia
+      </label>
+      {all && (
+        <p>
+          Si eliges Renombrar, Puerto numerará las demás copias automáticamente.
+        </p>
+      )}
+      <footer>
+        <button disabled={busy} onClick={() => decide('cancel')}>
+          Cancelar lote
+        </button>
+        <span className="grow" />
+        <button
+          className="replace border"
+          disabled={busy || !replaceable}
+          onClick={() => decide('overwrite')}
+        >
+          Sobrescribir
+        </button>
+        <button
+          className="border"
+          disabled={busy}
+          onClick={() => decide('skip')}
+        >
+          Omitir
+        </button>
+        <button
+          className="primary"
+          disabled={busy || !valid}
+          onClick={() => decide('rename')}
+        >
+          Renombrar
+        </button>
+      </footer>
+    </dialog>
+  )
+}
+
 const locations = new Map()
 let nextTransfer = 0
-function TransferBar({ job, request, dismiss }) {
+function TransferBar({ job, request, dismiss, resolve }) {
   const info = useSyncExternalStore(job.subscribe, job.snapshot)
   const { paused, rate, remaining } = info
   const running = measuring(info)
@@ -181,15 +324,17 @@ function TransferBar({ job, request, dismiss }) {
     ? 'Con errores'
     : pending === 'cancel'
       ? 'Cancelando…'
-      : paused
-        ? 'En pausa'
-        : info.queued
-          ? 'En cola'
-          : !info.count
-            ? 'Preparando…'
-            : job.upload
-              ? 'Subiendo'
-              : 'Descargando'
+      : info.conflict
+        ? 'En espera'
+        : paused
+          ? 'En pausa'
+          : info.queued
+            ? 'En cola'
+            : !info.count
+              ? 'Preparando…'
+              : job.upload
+                ? 'Subiendo'
+                : 'Descargando'
   const path = info.name.startsWith('/') ? info.name : job.dir
   const toggle = paused ? 'Reanudar' : 'Pausar'
   return (
@@ -215,13 +360,23 @@ function TransferBar({ job, request, dismiss }) {
         ) : (
           value < 100 && (
             <>
-              <Icon
-                title={toggle}
-                disabled={!!pending}
-                onClick={() => act(paused ? 'resume' : 'pause')}
-              >
-                {paused ? <Play /> : <Pause />}
-              </Icon>
+              {info.conflict ? (
+                <button
+                  className="resolve"
+                  disabled={!!pending}
+                  onClick={resolve}
+                >
+                  Resolver
+                </button>
+              ) : (
+                <Icon
+                  title={toggle}
+                  disabled={!!pending}
+                  onClick={() => act(paused ? 'resume' : 'pause')}
+                >
+                  {paused ? <Play /> : <Pause />}
+                </Icon>
+              )}
               <Icon
                 title="Cancelar"
                 disabled={!!pending}
@@ -258,6 +413,7 @@ function TransferBar({ job, request, dismiss }) {
         info.count > 0 &&
         value < 100 &&
         !info.failure &&
+        !info.conflict &&
         pending !== 'cancel' && (
           <div className="transfer-metrics">
             <span title="Velocidad de transferencia">
@@ -284,7 +440,7 @@ function TransferBar({ job, request, dismiss }) {
   )
 }
 
-function Transfers({ jobs, request, dismiss }) {
+function Transfers({ jobs, request, dismiss, resolve, waiting }) {
   const [folded, fold] = useState(false)
   return (
     <section className="transfers" aria-label="Transferencias SFTP">
@@ -295,6 +451,9 @@ function Transfers({ jobs, request, dismiss }) {
       >
         {folded ? <ChevronRight /> : <ChevronDown />} Transferencias{' '}
         <b>{jobs.length}</b>
+        {waiting > 0 && (
+          <span className="waiting">Por resolver · {waiting}</span>
+        )}
       </button>
       <div className="transfer-list scroll" hidden={folded}>
         {jobs.map((job) => (
@@ -303,6 +462,7 @@ function Transfers({ jobs, request, dismiss }) {
             job={job}
             request={request}
             dismiss={() => dismiss(job)}
+            resolve={() => resolve(job)}
           />
         ))}
       </div>
@@ -314,6 +474,12 @@ export function Files({ id, panel, shown, close, notify }) {
   const disposed = useRef(false),
     opening = useRef(null)
   const [jobs, setJobs] = useState([])
+  const [questions, setQuestions] = useState([])
+  const activeQuestion = questions.find((q) => !q.deferred)
+  const deferQuestion = (job, deferred) =>
+    setQuestions((current) =>
+      current.map((q) => (q.job === job ? { ...q, deferred } : q)),
+    )
   const transfers = useRef(new Set())
   const revision = useRef(0)
   const refreshNeeded = useRef(false)
@@ -468,6 +634,14 @@ export function Files({ id, panel, shown, close, notify }) {
     running.add(job)
     let visible = false
     function show(value) {
+      if (value.conflict || job.snapshot().conflict) {
+        setQuestions((current) => {
+          const rest = current.filter((q) => q.job !== job)
+          return value.conflict
+            ? [...rest, { job, conflict: value.conflict }]
+            : rest
+        })
+      }
       job.update(value)
       if (!visible) {
         visible = true
@@ -490,6 +664,13 @@ export function Files({ id, panel, shown, close, notify }) {
       else {
         dismiss(job)
         if (result.cancelled) notify('Transferencia cancelada · ' + name)
+        else if (result.skipped)
+          notify(
+            (result.done ? 'Transferencia completada · ' : '') +
+              (result.skipped === 1
+                ? '1 archivo omitido'
+                : result.skipped + ' archivos omitidos'),
+          )
         else if (result.done)
           notify(
             (upload ? 'Subida completada' : 'Descarga completada') +
@@ -501,6 +682,10 @@ export function Files({ id, panel, shown, close, notify }) {
       if (!disposed.current) show({ failure: String(e) })
     } finally {
       running.delete(job)
+      if (job.snapshot().conflict) {
+        job.update({ conflict: null })
+        setQuestions((current) => current.filter((q) => q.job !== job))
+      }
       if (upload && visible && !disposed.current) refreshDirectory(dir)
     }
   }
@@ -579,7 +764,7 @@ export function Files({ id, panel, shown, close, notify }) {
     })
   }
   function key(e) {
-    if (busy || naming || e.target.closest('.transfers')) return
+    if (busy || naming || e.target.closest('.transfers, dialog')) return
     if (e.target.tagName === 'INPUT' && e.target.type === 'text') return
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
       e.preventDefault()
@@ -651,7 +836,11 @@ export function Files({ id, panel, shown, close, notify }) {
     if (!shown || naming || busy || !data.path.startsWith('/')) return
     let listening = true
     const un = getCurrentWebview().onDragDropEvent(({ payload: p }) => {
-      if (!listening || disposed.current || document.querySelector('.shade'))
+      if (
+        !listening ||
+        disposed.current ||
+        document.querySelector('.shade, dialog[open]')
+      )
         return
       const inside = insidePanel(
         p.position,
@@ -691,6 +880,15 @@ export function Files({ id, panel, shown, close, notify }) {
       onKeyDown={key}
       aria-label="Explorador SFTP"
     >
+      {shown && !naming && activeQuestion && (
+        <ConflictDialog
+          key={activeQuestion.conflict.token}
+          job={activeQuestion.job}
+          conflict={activeQuestion.conflict}
+          request={request}
+          defer={() => deferQuestion(activeQuestion.job, true)}
+        />
+      )}
       <header>
         <FolderOpen /> Archivos SFTP
         <span className="grow" />
@@ -949,7 +1147,13 @@ export function Files({ id, panel, shown, close, notify }) {
         </div>
       )}
       {jobs.length > 0 && (
-        <Transfers jobs={jobs} request={request} dismiss={dismiss} />
+        <Transfers
+          jobs={jobs}
+          request={request}
+          dismiss={dismiss}
+          waiting={questions.length}
+          resolve={(job) => deferQuestion(job, false)}
+        />
       )}
       <label className="toggle">
         <input
