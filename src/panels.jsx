@@ -1,3 +1,4 @@
+import { version } from '../package.json'
 import { linux, windows, shortcut } from './platform.js'
 import React, { useState, useRef } from 'react'
 import { invoke } from '@tauri-apps/api/core'
@@ -378,8 +379,16 @@ export function Settings({ font, theme, change, close, importFile }) {
       </div>
       <footer>
         <small>
-          Puerto 0.12.0 ·{' '}
-          {windows ? 'Windows' : linux ? 'Linux' : 'Apple Silicon'} · by sp001
+          Puerto {version} ·{' '}
+          {windows
+            ? 'Windows'
+            : linux
+              ? 'Linux'
+              : import.meta.env.VITE_PUERTO_ARCH === 'x86_64'
+                ? 'Mac Intel'
+                : import.meta.env.VITE_PUERTO_ARCH === 'arm64'
+                  ? 'Apple Silicon'
+                  : 'macOS'} · by sp001
         </small>
         <span className="grow" />
         <button className="primary" onClick={close}>
