@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Etiqueta del release publicado (ej. v0.12.0)
+        description: Etiqueta del release publicado (ej. v0.13.0)
         required: true
         type: string
       mode:
@@ -17,15 +17,13 @@ on:
       target:
         description: Plataforma o paquete
         type: choice
-        options: [all, macos-arm64, macos-x86_64, windows-x64, windows-arm64, debian-amd64, debian-arm64, source]
+        options: [all, macos-arm64, macos-arm64-cross, macos-x86_64, windows-x64, windows-arm64, debian-amd64, debian-arm64, source]
         default: all
 
 permissions:
   contents: read
-concurrency:
-  group: puerto-release-${{ inputs.tag || github.event.release.tag_name }}
-  cancel-in-progress: false
 env:
+  MAC_MODE: native
   TAG: ${{ inputs.tag || github.event.release.tag_name }}
   TARGET: ${{ inputs.target || 'all' }}
   MODE: ${{ inputs.mode || 'recover' }}
@@ -36,7 +34,8 @@ jobs:
     outputs:
       sha: ${{ steps.plan.outputs.sha }}
       release: ${{ steps.plan.outputs.release }}
-      matrix: ${{ steps.plan.outputs.matrix }}
+      matrix: ${{ steps.plan.outputs.others }}
+      apple: ${{ steps.plan.outputs.apple }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -58,10 +57,14 @@ jobs:
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.image }}
     timeout-minutes: 60
-    steps:
+    steps: &build_steps
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - if: env.MAC_MODE == 'cross' && env.TARGET != 'macos-arm64-cross'
+        run: python3 scripts/release.py verify-fallback
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.plan.outputs.sha }}
@@ -83,7 +86,7 @@ jobs:
         working-directory: source
         shell: pwsh
       - if: matrix.os == 'macos'
-        run: bash ../scripts/macos-ci.sh ${{ matrix.arch }}
+        run: bash ../scripts/macos-ci.sh ${{ matrix.arch }} "$MAC_MODE"
         working-directory: source
       - uses: actions/upload-artifact@v7
         with:
@@ -93,18 +96,53 @@ jobs:
           overwrite: true
           retention-days: 30
 
+  apple:
+    needs: plan
+    if: needs.plan.outputs.apple != '' && inputs.target != 'macos-arm64-cross'
+    strategy:
+      matrix: ${{ fromJSON(needs.plan.outputs.apple) }}
+    name: Compilar ${{ matrix.id }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps: *build_steps
+
+  apple_backup:
+    needs: [plan, apple]
+    if: >-
+      !cancelled() && needs.plan.outputs.apple != '' &&
+      (inputs.target == 'macos-arm64-cross' ||
+       needs.apple.result == 'failure' || needs.apple.result == 'cancelled')
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      matrix: ${{ fromJSON(needs.plan.outputs.apple) }}
+    name: Compilar ARM64 desde Intel
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    env:
+      MAC_MODE: cross
+    steps: *build_steps
+
   publish:
     needs: [plan, build]
-    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.plan.outputs.matrix != '' || needs.plan.outputs.apple == '')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
-    steps:
+    concurrency: &release_lock
+      group: puerto-assets-${{ needs.plan.outputs.release }}
+      queue: max
+    env:
+      MATRIX: ${{ needs.plan.outputs.matrix }}
+    steps: &publish_steps
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v8
-        if: needs.build.result != 'skipped'
+        if: env.MATRIX != ''
         with:
           pattern: puerto-*
           path: artifacts
@@ -113,4 +151,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ needs.plan.outputs.release }}
           SOURCE_SHA: ${{ needs.plan.outputs.sha }}
-          MATRIX: ${{ needs.plan.outputs.matrix }}
+
+  publish_apple:
+    needs: [plan, apple, apple_backup]
+    if: >-
+      !cancelled() && (needs.apple.result == 'success' ||
+      needs.apple_backup.result == 'success')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: *release_lock
+    env:
+      MATRIX: ${{ needs.plan.outputs.apple }}
+    steps: *publish_steps
