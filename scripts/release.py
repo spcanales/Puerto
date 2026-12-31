@@ -195,7 +195,11 @@ def matrix(rows):
 def main(command):
     env = os.environ
     auto = env["GITHUB_EVENT_NAME"] == "release"
-    if not auto and env["GITHUB_REF"] != "refs/heads/main":
+    # The independent ARM64 workflow inherits the release tag on automatic builds.
+    tagged_publish = (command == "publish" and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+                      and env.get("GITHUB_REF") == "refs/tags/" + env.get("TAG", "")
+                      and env.get("GITHUB_SHA") == env.get("SOURCE_SHA"))
+    if not auto and not tagged_publish and env["GITHUB_REF"] != "refs/heads/main":
         raise ValueError("Ejecuta la recuperación desde main")
     if command == "plan":
         release = Release(env["TAG"], env["GITHUB_REPOSITORY"], env.get("EVENT_RELEASE"),
