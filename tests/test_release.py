@@ -134,6 +134,29 @@ class ReleaseTests(unittest.TestCase):
         publish(self.release, [], "recover", self.root)
         self.assertEqual(self.release.writes, [SUMS])
 
+    def test_single_artifact_extracted_directly_by_github(self):
+        for key in ("source", "macos-arm64"):
+            file = self.root / self.names[key]
+            file.write_bytes(key.encode())
+            publish(self.release, [key], "test", self.root)
+            self.assertNotIn(self.names[key], self.release.remote)
+            publish(self.release, [key], "recover", self.root)
+            self.assertEqual(self.release.remote[self.names[key]], key.encode())
+            file.unlink()
+        self.assertEqual(len(self.release.remote[SUMS].splitlines()), 2)
+
+    def test_never_follow_artifact_links_or_upload_wrong_file(self):
+        key = "macos-arm64"
+        file = self.root / self.names[key]
+        other = self.root / self.names["source"]
+        other.write_bytes(b"dummy")
+        for link in [file, self.root / ("puerto-" + key)]:
+            link.symlink_to(other)
+            with self.assertRaisesRegex(RuntimeError, key):
+                publish(self.release, [key], "recover", self.root)
+            link.unlink()
+        self.assertFalse(self.release.writes)
+
     def test_dry_run_never_writes(self):
         self.make("windows-x64")
         publish(self.release, ["windows-x64"], "test", self.root)

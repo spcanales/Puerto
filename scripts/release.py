@@ -130,16 +130,27 @@ class Release:
         return "".join(lines)
 
 
+def artifact_path(root, key, name):
+    # download-artifact v8 extracts one matching artifact directly into root.
+    # With several matches it uses one directory per artifact instead.
+    directory = root / ("puerto-" + key)
+    if root.is_symlink() or directory.is_symlink():
+        raise ValueError("Directorio de artefactos no permitido")
+    if directory.is_dir():
+        return directory / name
+    return root / name
+
+
 def publish(release, requested, mode, root=Path("artifacts")):
     # Never execute files from build jobs. Publish only expected basenames.
     failed = []
     for key in requested:
         name = release.names[key]
-        path = root / ("puerto-" + key) / name
         try:
             if mode == "recover" and uploaded(release.assets.get(name)):
                 print(f"Conservado · {name}")
                 continue
+            path = artifact_path(root, key, name)
             if not path.is_file() or path.is_symlink() or not path.stat().st_size:
                 raise ValueError(f"Falta el artefacto de {key}")
             print(f"{sha(path)}  {name}", flush=True)
