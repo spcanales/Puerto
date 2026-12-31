@@ -1,4 +1,6 @@
-# Puerto 0.8.0
+# Puerto 0.9.0
+
+by sp001
 
 Puerto es una terminal para macOS en Apple Silicon. Permite abrir sesiones locales y SSH en pestañas, dividir paneles, transferir archivos por SFTP y guardar contraseñas en el Llavero de macOS. Usa Rust, Tauri 2, React, xterm.js, SQLite y OpenSSH.
 
@@ -14,22 +16,25 @@ El proyecto toma como base [Electerm](https://github.com/electerm/electerm) y re
 - **⌘N** crea un perfil SSH. Admite un host o un alias de `~/.ssh/config`. El puerto y el usuario vacíos usan los valores de OpenSSH. Una clave es opcional. La primera conexión muestra la huella del servidor en la terminal. Compruébala antes de aceptarla.
 - **⌘D** divide la pestaña en dos sesiones independientes. **⌘W** cierra el panel activo. Al cerrar el último se inicia otra terminal local.
 - **⌘F** busca texto. **⌘B** oculta la barra lateral. **⌘,** abre preferencias. **⌘+** y **⌘−** ajustan la fuente.
-- **SFTP** aparece en una sesión SSH. Tras autenticarte, ábrelo para navegar, descargar archivos y carpetas o subirlos desde Finder. La subida requiere confirmación y puede reemplazar archivos con el mismo nombre.
+- **SFTP** aparece en una sesión SSH. Tras autenticarte, ábrelo para navegar, descargar archivos y carpetas o subirlos desde Finder. Puerto pregunta cómo resolver los nombres repetidos al subir y descargar.
 - **Túnel local SSH** redirige un puerto de 127.0.0.1 a un destino accesible desde el servidor mientras esté abierta la sesión.
 
 ## Archivos SFTP
 
 ![Explorador SFTP junto a la terminal de Puerto, con una subida al 41 % y una descarga al 75 %](puerto-archivos.jpg)
 
-- Arrastra carpetas y archivos juntos desde Finder al explorador de Puerto. También puedes usar **Subir carpeta** o **Subir archivos**. Revisa la ruta y el recuento antes de confirmar la subida. Se incluyen los archivos ocultos y las carpetas vacías. Se omiten los enlaces simbólicos y los archivos especiales. Las carpetas existentes se combinan y se reemplazan los archivos con el mismo nombre. Los demás archivos del servidor se conservan.
+- Arrastra carpetas y archivos juntos desde Finder al explorador de Puerto. También puedes usar **Subir carpeta** o **Subir archivos**. Revisa la ruta y el recuento antes de confirmar la subida. Se incluyen los archivos ocultos y las carpetas vacías. Se omiten los enlaces simbólicos y los archivos especiales. Las carpetas existentes se combinan sin borrar los demás archivos.
+- Si el archivo ya existe, revisa la ruta y ambos tamaños. **Sobrescribir** sustituye el archivo de destino. **Omitir** conserva el existente y continúa con el siguiente. **Renombrar** guarda ambas versiones. Puedes editar el nombre propuesto, por ejemplo `Informe (1).pdf`.
+- **Aplicar a todos** repite la decisión para los siguientes conflictos del mismo lote, incluidas las subcarpetas. Al renombrar, Puerto numera cada copia con un nombre libre. No se aplica a otras transferencias. Si el destino es un enlace, una carpeta o el servidor no admite reemplazo seguro, solo puedes omitir o renombrar.
+- Pulsa **Esc** o cierra la pregunta para seguir navegando. La transferencia espera hasta que pulses **Resolver** en su tarjeta. Puedes cancelarla mientras espera. Puerto excluye la espera del cálculo de velocidad y descuenta los bytes omitidos del total.
 - Durante la preparación, Puerto calcula el tamaño total. La barra muestra el nombre actual, el porcentaje por bytes, los bytes transferidos y los elementos completados. El recuento incluye las carpetas. En una selección sin datos, el porcentaje se calcula por elementos. La barra llega al 100 % al confirmar el último elemento.
 - Puedes navegar por otras carpetas e iniciar más subidas y descargas mientras se copian los archivos. Cada operación conserva la ruta elegida al iniciarla. Una selección múltiple cuenta como un lote. **Transferencias** muestra el archivo actual, la ruta remota, los bytes y el porcentaje de cada operación. Pulsa el encabezado para contraer o desplegar la lista.
 - Cada subida y descarga muestra su **velocidad** y el **tiempo restante estimado** para completar el lote. Puerto calcula la velocidad con los bytes transferidos durante los últimos cinco segundos. Al reanudar, vuelve a medir sin contar el tiempo en pausa. Si no hay avance, deja de mostrar la estimación.
 - Cada explorador admite cuatro transferencias simultáneas. Las adicionales quedan **En cola** y comienzan al liberarse un canal. Una transferencia en curso conserva su canal durante la pausa. Puedes cancelar o pausar también las que siguen en cola. Para evitar conflictos, espera a que termine la copia antes de reemplazar, mover o eliminar el mismo destino.
-- **Pausar** detiene la subida o descarga al terminar el bloque en curso. **Reanudar** continúa desde ese punto mientras la sesión siga abierta. **Cancelar** descarta la copia parcial y detiene el resto del lote sin cerrar el explorador ni la terminal. Los elementos ya publicados se conservan. Una carpeta descargada a medias se descarta completa.
+- **Pausar** detiene la subida o descarga al terminar el bloque en curso. **Reanudar** continúa desde ese punto mientras la sesión siga abierta. **Cancelar** descarta la copia parcial y detiene el resto del lote sin cerrar el explorador ni la terminal. Los elementos ya publicados se conservan. Una carpeta nueva descargada a medias se descarta completa. Al combinar con una carpeta existente, se conservan los archivos ya transferidos.
 - Usa **Nueva carpeta** (carpeta con +) junto a **Actualizar**. Para cambiar el nombre de un archivo o una carpeta, usa **… → Renombrar…** o selecciona el elemento y pulsa **F2**. Puerto rechaza nombres que ya existan en esa ubicación.
 - Un clic en el nombre de una carpeta abre su contenido. Marca archivos y carpetas con sus casillas, ⌘ y clic o ⇧ y clic para seleccionar un rango. **Todos** incluye los elementos visibles salvo enlaces simbólicos.
-- **Descargar** pide una ubicación para un archivo individual. Para una carpeta o varios elementos, elige la carpeta de destino. Puerto conserva la estructura, los archivos ocultos y las carpetas vacías. Omite los enlaces simbólicos y los destinos existentes, y muestra un aviso. Cada carpeta se guarda con su nombre definitivo al completar su descarga.
+- **Descargar** pide la carpeta de destino, incluso para un solo archivo. Puerto conserva la estructura, los archivos ocultos y las carpetas vacías. Omite los enlaces simbólicos y muestra un aviso. Las carpetas nuevas aparecen con su nombre definitivo al completar la descarga.
 - Usa **…** o clic derecho para abrir el menú de una selección. **Eliminar del servidor…** es permanente. Antes de eliminar carpetas, Puerto cuenta los archivos, las subcarpetas y los enlaces. La confirmación incluye el contenido oculto. Se eliminan los enlaces, sin seguirlos. Puerto vuelve a comprobar el contenido antes de empezar el borrado de cada carpeta. Una desconexión o un error de permisos durante el borrado puede dejar una carpeta parcialmente eliminada.
 - Finaliza las ediciones activas en la sesión antes de renombrar o eliminar un archivo o una carpeta que lo contenga.
 - Abre una copia con **TextEdit**, **Vista Previa** o **Abrir con…**. También puedes hacer doble clic para elegir una aplicación. Guarda en la misma ruta local y espera a ver **Guardado en el servidor** antes de cerrar la conexión. Guardar con otro nombre no actualiza el original.
