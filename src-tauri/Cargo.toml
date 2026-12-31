@@ -1,6 +1,6 @@
 [package]
 name="puerto"
-version="0.13.0"
+version="0.14.0"
 edition="2021"
 authors=["Sergio Parada <40069448+spcanales@users.noreply.github.com>"]
 description="Terminal local y cliente SSH y SFTP"

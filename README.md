@@ -14,7 +14,7 @@ El proyecto toma como base [Electerm](https://github.com/electerm/electerm) y re
 
 [Descargar la última versión para macOS, Windows y Debian](https://github.com/spcanales/Puerto/releases/latest) · [Publicar o recuperar una versión](#publicar-una-versión)
 
-Los enlaces directos de las instrucciones siguientes corresponden a v0.13.0.
+Los enlaces directos de las instrucciones siguientes corresponden a v0.14.0.
 
 ## Instalación en Windows
 
@@ -22,10 +22,10 @@ En **Configuración → Sistema → Acerca de**, busca **Tipo de sistema** y des
 
 | Procesador | Instalador |
 | --- | --- |
-| Intel o AMD de 64 bits (x64) | [Puerto para Windows x64](https://github.com/spcanales/Puerto/releases/download/v0.13.0/Puerto-0.13.0-windows-x64-setup.exe) |
-| ARM de 64 bits (ARM64) | [Puerto para Windows ARM64](https://github.com/spcanales/Puerto/releases/download/v0.13.0/Puerto-0.13.0-windows-arm64-setup.exe) |
+| Intel o AMD de 64 bits (x64) | [Puerto para Windows x64](https://github.com/spcanales/Puerto/releases/download/v0.14.0/Puerto-0.14.0-windows-x64-setup.exe) |
+| ARM de 64 bits (ARM64) | [Puerto para Windows ARM64](https://github.com/spcanales/Puerto/releases/download/v0.14.0/Puerto-0.14.0-windows-arm64-setup.exe) |
 
-Ejecuta el archivo `.exe`, elige el idioma y abre **Puerto** desde Inicio. El instalador es para el usuario actual. Necesita conexión a Internet si falta WebView2. Los instaladores carecen de firma digital. Puedes comprobar su integridad con `Get-FileHash` y comparar el resultado con [SHA256SUMS](https://github.com/spcanales/Puerto/releases/download/v0.13.0/SHA256SUMS).
+Ejecuta el archivo `.exe`, elige el idioma y abre **Puerto** desde Inicio. El instalador es para el usuario actual. Necesita conexión a Internet si falta WebView2. Los instaladores carecen de firma digital. Puedes comprobar su integridad con `Get-FileHash` y comparar el resultado con [SHA256SUMS](https://github.com/spcanales/Puerto/releases/download/v0.14.0/SHA256SUMS).
 
 - **Ctrl+Shift+T** abre PowerShell. **Ctrl+Shift+N** crea una conexión SSH.
 - Escribe el nombre DNS o la IP del servidor. El cliente de Windows no lee los alias de `~/.ssh/config`. Si dejas el puerto y el usuario vacíos, usa el puerto 22 y tu usuario de Windows.
@@ -39,13 +39,13 @@ Usa un escritorio gráfico de Debian 12 o posterior. Ejecuta `dpkg --print-archi
 
 | Procesador | Paquete |
 | --- | --- |
-| Intel o AMD de 64 bits (x86-64) | [puerto_0.13.0_amd64.deb](https://github.com/spcanales/Puerto/releases/download/v0.13.0/puerto_0.13.0_amd64.deb) |
-| ARM de 64 bits (AArch64) | [puerto_0.13.0_arm64.deb](https://github.com/spcanales/Puerto/releases/download/v0.13.0/puerto_0.13.0_arm64.deb) |
+| Intel o AMD de 64 bits (x86-64) | [puerto_0.14.0_amd64.deb](https://github.com/spcanales/Puerto/releases/download/v0.14.0/puerto_0.14.0_amd64.deb) |
+| ARM de 64 bits (AArch64) | [puerto_0.14.0_arm64.deb](https://github.com/spcanales/Puerto/releases/download/v0.14.0/puerto_0.14.0_arm64.deb) |
 
 En la carpeta de descarga, instala el paquete con sus dependencias.
 
 ```sh
-sudo apt install "./puerto_0.13.0_$(dpkg --print-architecture).deb"
+sudo apt install "./puerto_0.14.0_$(dpkg --print-architecture).deb"
 ```
 
 Abre **Puerto** en el menú de aplicaciones o ejecuta `puerto` como usuario normal. Para guardar contraseñas necesitas un servicio de secretos de escritorio compatible con Secret Service, como GNOME Keyring. Si no tienes uno, desmarca la casilla de almacenamiento y usa **Guardar y conectar**.
@@ -56,14 +56,14 @@ Abre el menú Apple y elige **Acerca de este Mac**. Comprueba el chip o procesad
 
 | Procesador | Descarga |
 | --- | --- |
-| Apple Silicon (serie M) | [Puerto para Mac ARM64](https://github.com/spcanales/Puerto/releases/download/v0.13.0/Puerto-0.13.0-macOS-arm64.zip) |
-| Intel de 64 bits | [Puerto para Mac Intel](https://github.com/spcanales/Puerto/releases/download/v0.13.0/Puerto-0.13.0-macOS-x86_64.zip) |
+| Apple Silicon (serie M) | [Puerto para Mac ARM64](https://github.com/spcanales/Puerto/releases/download/v0.14.0/Puerto-0.14.0-macOS-arm64.zip) |
+| Intel de 64 bits | [Puerto para Mac Intel](https://github.com/spcanales/Puerto/releases/download/v0.14.0/Puerto-0.14.0-macOS-x86_64.zip) |
 
 Descomprime el ZIP y mueve **Puerto.app** a **Aplicaciones**. Las dos versiones tienen firma local ad hoc, sin notarización de Apple.
 
 ## Actualizaciones
 
-Si usas Puerto 0.12.0 o una versión anterior, instala la 0.13.0 manualmente para activar el actualizador.
+Si usas Puerto 0.12.0 o una versión anterior, instala la última versión manualmente para activar el actualizador.
 
 En **Preferencias → Actualizaciones** puedes desactivar la búsqueda automática al iniciar Puerto o pulsar **Buscar ahora**. La consulta se hace en segundo plano a [GitHub Releases](https://github.com/spcanales/Puerto/releases/latest). Si hay una versión estable más reciente, aparece un aviso en la barra inferior. Si el paquete todavía se está compilando, vuelve a buscar más tarde.
 
@@ -136,7 +136,7 @@ En Windows, los perfiles están en `%APPDATA%\cl.puerto.terminal\puerto.sqlite3`
 
 ## Publicar una versión
 
-En [GitHub Releases](https://github.com/spcanales/Puerto/releases/new), elige el commit de `main`, crea una etiqueta como `v0.14.0` y publica el release. [Publicar Puerto](https://github.com/spcanales/Puerto/actions/workflows/release.yml) se inicia con [`release.published`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release), también para una versión preliminar. Crear solo el tag o guardar un borrador deja el flujo en espera.
+En [GitHub Releases](https://github.com/spcanales/Puerto/releases/new), elige el commit de `main`, crea una etiqueta como `v0.15.0` y publica el release. [Publicar Puerto](https://github.com/spcanales/Puerto/actions/workflows/release.yml) se inicia con [`release.published`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release), también para una versión preliminar. Crear solo el tag o guardar un borrador deja el flujo en espera.
 
 La etiqueta fija el commit y la versión para todos los paquetes. El flujo ajusta los manifiestos de Rust, Tauri y npm en una copia de compilación. Mantiene intactos la etiqueta y el árbol de trabajo de `main`. El ZIP de fuentes incluye esos manifiestos ajustados.
 
@@ -160,11 +160,11 @@ Si otro workflow crea el release con [`GITHUB_TOKEN`](https://docs.github.com/en
 - Si el trabajo de Apple Silicon sigue en cola, puedes ejecutar `recover` con el destino `macos-arm64-cross` desde `main` para compilar el ZIP ARM64 en un Mac Intel sin esperar al intento nativo. Si el ZIP ya se publicó, se conserva. Un intento de recuperación puede completar el release aunque GitHub marque como fallida la asignación original.
 - Para probar la compilación, elige `test` para generar artefactos sin modificar el release. Si el fallo está en el código de Puerto, publica la corrección con otra etiqueta. La recuperación siempre usa el código del tag original.
 
-Con GitHub CLI, este comando recupera los paquetes pendientes de v0.13.0.
+Con GitHub CLI, este comando recupera los paquetes pendientes de v0.14.0.
 
 ```sh
 gh workflow run release.yml --repo spcanales/Puerto --ref main \
-  -f tag=v0.13.0 -f mode=recover -f target=all
+  -f tag=v0.14.0 -f mode=recover -f target=all
 ```
 
 ## Compilación local
@@ -227,3 +227,5 @@ Puerto se distribuye bajo la [licencia MIT](LICENSE) de Sergio Parada.
 Gracias a **ZHAO Xudong** y a la comunidad de [Electerm](https://github.com/electerm/electerm). Puerto incorpora en [`src/electerm/`](src/electerm/) los archivos `theme-defaults.js`, `parse-bookmark-import.js` y `validate-import-ids.js` de la [revisión 818b856 de Electerm](https://github.com/electerm/electerm/tree/818b85692ace41b660c1b68362f1fd5d110f22ac/src/client/common). Puerto adapta `uid.js` para generar identificadores mediante Web Crypto.
 
 El [aviso de copyright y el texto completo de la licencia MIT de Electerm](licenses/Electerm.txt) se conservan en el repositorio y se incluyen en los recursos de la aplicación junto con las [licencias de terceros](licenses/).
+
+En **Preferencias → Acerca de** puedes consultar los créditos y la licencia completa de Electerm. En macOS también verás los créditos en **Puerto → Acerca de Puerto**.

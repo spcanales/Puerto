@@ -393,7 +393,10 @@ fn main() {
                     a,
                     Some("Acerca de Puerto"),
                     Some(tauri::menu::AboutMetadata {
-                        credits: Some("by sp001".into()),
+                        credits: Some(
+                            "by sp001\nBasado en Electerm · Licencia MIT\n© ZHAO Xudong, desde 2017"
+                                .into(),
+                        ),
                         ..Default::default()
                     }),
                 )?,

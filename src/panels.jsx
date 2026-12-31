@@ -1,4 +1,6 @@
 import { version } from '../package.json'
+import electermLicense from '../licenses/Electerm.txt?raw'
+import logo from '../puerto.svg'
 import { linux, windows, shortcut } from './platform.js'
 import React, { useState, useRef } from 'react'
 import { invoke } from '@tauri-apps/api/core'
@@ -323,6 +325,53 @@ export function Editor({ initial, close, connect, refresh, groups }) {
   )
 }
 export function Settings({ font, theme, change, close, importFile, updates }) {
+  const [about, setAbout] = useState(false)
+  const platform = windows
+    ? 'Windows'
+    : linux
+      ? 'Linux'
+      : import.meta.env.VITE_PUERTO_ARCH === 'x86_64'
+        ? 'Mac Intel'
+        : import.meta.env.VITE_PUERTO_ARCH === 'arm64'
+          ? 'Apple Silicon'
+          : 'macOS'
+  const info = `Puerto ${version} · ${platform} · by sp001`
+
+  if (about) {
+    return (
+      <Modal title="Acerca de Puerto" close={close}>
+        <div className="line">
+          <img src={logo} width="40" alt="" />
+          <strong>{info}</strong>
+        </div>
+        <h3>Basado en Electerm · Licencia MIT</h3>
+        <p>
+          Puerto usa temas y el importador de marcadores de Electerm. Gracias a
+          su autor, ZHAO Xudong, y a su comunidad.
+        </p>
+        <div
+          className="license scroll"
+          role="region"
+          tabIndex={0}
+          aria-label="Licencia MIT de Electerm"
+        >
+          {electermLicense
+            .trim()
+            .split(/\r?\n\r?\n/)
+            .map((paragraph) => (
+              <p key={paragraph}>{paragraph}</p>
+            ))}
+        </div>
+        <footer>
+          <button onClick={() => setAbout(false)}>Volver a Preferencias</button>
+          <span className="grow" />
+          <button className="primary" onClick={close}>
+            Listo
+          </button>
+        </footer>
+      </Modal>
+    )
+  }
   return (
     <Modal title="Preferencias" close={close}>
       <UpdatePreferences updates={updates} />
@@ -384,20 +433,14 @@ export function Settings({ font, theme, change, close, importFile, updates }) {
         ))}
       </div>
       <footer>
-        <small>
-          Puerto {version} ·{' '}
-          {windows
-            ? 'Windows'
-            : linux
-              ? 'Linux'
-              : import.meta.env.VITE_PUERTO_ARCH === 'x86_64'
-                ? 'Mac Intel'
-                : import.meta.env.VITE_PUERTO_ARCH === 'arm64'
-                  ? 'Apple Silicon'
-                  : 'macOS'}{' '}
-          · by sp001
-        </small>
+        <small>{info}</small>
         <span className="grow" />
+        <button
+          onClick={() => setAbout(true)}
+          disabled={updates.phase === 'installing'}
+        >
+          Acerca de
+        </button>
         <button
           className="primary"
           onClick={close}
