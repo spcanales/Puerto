@@ -4,13 +4,30 @@
 
 by sp001
 
-Puerto es una terminal para Windows (x64 y ARM64), Debian (amd64 y arm64) y macOS (Apple Silicon). Permite abrir sesiones locales y SSH en pestañas, dividir paneles, transferir archivos por SFTP y guardar contraseñas en el llavero del sistema. Usa Rust, Tauri 2, React, xterm.js, SQLite y OpenSSH.
+Puerto es una terminal para Windows (x64 y ARM64), Debian (amd64 y arm64) y macOS (Apple Silicon). Permite abrir sesiones locales y SSH en pestañas, dividir paneles, transferir archivos por SFTP y guardar contraseñas en el llavero del sistema. Usa Rust, Tauri 2, React, xterm.js, SQLite y un cliente SSH (russh en Windows y OpenSSH en macOS y Debian).
 
 El proyecto toma como base [Electerm](https://github.com/electerm/electerm) y reutiliza sus temas y su importador de marcadores bajo la [licencia MIT de Electerm](licenses/Electerm.txt).
 
 ![Puerto con perfiles agrupados, pestañas y dos paneles SSH que muestran el estado de los servicios y las pruebas del proyecto](puerto-terminal.jpg)
 
 *Con ⌘D puedes consultar los servicios y ejecutar pruebas en paralelo. Las capturas usan perfiles y datos de ejemplo.*
+
+## Instalación en Windows
+
+En **Configuración → Sistema → Acerca de**, busca **Tipo de sistema** y descarga el instalador correspondiente.
+
+| Procesador | Instalador |
+| --- | --- |
+| Intel o AMD de 64 bits (x64) | [Puerto para Windows x64](https://github.com/spcanales/Puerto/releases/download/v0.12.0/Puerto-0.12.0-windows-x64-setup.exe) |
+| ARM de 64 bits (ARM64) | [Puerto para Windows ARM64](https://github.com/spcanales/Puerto/releases/download/v0.12.0/Puerto-0.12.0-windows-arm64-setup.exe) |
+
+Ejecuta el archivo `.exe`, elige el idioma y abre **Puerto** desde Inicio. El instalador es para el usuario actual. Necesita conexión a Internet si falta WebView2. Los instaladores carecen de firma digital. Puedes comprobar su integridad con `Get-FileHash` y comparar el resultado con [SHA256SUMS](https://github.com/spcanales/Puerto/releases/download/v0.12.0/SHA256SUMS).
+
+- **Ctrl+Shift+T** abre PowerShell. **Ctrl+Shift+N** crea una conexión SSH.
+- Escribe el nombre DNS o la IP del servidor. El cliente de Windows no lee los alias de `~/.ssh/config`. Si dejas el puerto y el usuario vacíos, usa el puerto 22 y tu usuario de Windows.
+- Comprueba la huella del servidor antes de aceptar la primera conexión. Puerto guarda la huella y bloquea la conexión si cambia.
+- Puedes elegir una clave privada, usar el agente SSH de Windows o introducir una contraseña. Si activas la opción de recordarla, Puerto la guarda en el Administrador de credenciales de Windows.
+- Para editar archivos SFTP, usa **Editar con Bloc de notas**. Para documentos compatibles también puedes elegir **Abrir con…** o la aplicación predeterminada. Guarda en la misma ruta y espera la confirmación de la subida.
 
 ## Instalación en Debian
 
@@ -29,9 +46,13 @@ sudo apt install "./puerto_0.11.0_$(dpkg --print-architecture).deb"
 
 Abre **Puerto** en el menú de aplicaciones o ejecuta `puerto` como usuario normal. Para guardar contraseñas necesitas un servicio de secretos de escritorio compatible con Secret Service, como GNOME Keyring. Si no tienes uno, desmarca la casilla de almacenamiento y usa **Guardar y conectar**.
 
+## Instalación en macOS
+
+Descarga [Puerto para Apple Silicon](https://github.com/spcanales/Puerto/releases/download/v0.10.0/Puerto-0.10.0-macOS-arm64.zip), descomprime el ZIP y mueve Puerto a Aplicaciones.
+
 ## Uso
 
-En Linux, la terminal abre `$SHELL` o, en su ausencia, Bash. Los atajos de la aplicación usan **Ctrl+Shift** en lugar de **⌘**. Copia y pega texto con **Ctrl+Shift+C** y **Ctrl+Shift+V**. **Ctrl+C** interrumpe el comando actual. Ajusta la fuente con **Ctrl++**, **Ctrl+−** y **Ctrl+0**. En la lista de archivos usa **Ctrl+C**, **Ctrl+X**, **Ctrl+V** y **Ctrl+A**.
+En Linux, la terminal abre `$SHELL` o, en su ausencia, Bash. En Windows y Linux, los atajos de la aplicación usan **Ctrl+Shift** en lugar de **⌘**. Copia y pega texto con **Ctrl+Shift+C** y **Ctrl+Shift+V**. **Ctrl+C** interrumpe el comando actual. Ajusta la fuente con **Ctrl++**, **Ctrl+−** y **Ctrl+0**. En la lista de archivos usa **Ctrl+C**, **Ctrl+X**, **Ctrl+V** y **Ctrl+A**.
 
 Los siguientes atajos corresponden a macOS.
 
@@ -78,7 +99,7 @@ Los siguientes atajos corresponden a macOS.
 
 En **Nueva conexión** o **Editar conexión**, escribe la contraseña SSH y elige **Solo guardar** o **Guardar y conectar**. La casilla para guardar la contraseña en el llavero del sistema está activada inicialmente. Desmárcala si quieres usar la contraseña una sola vez al conectar.
 
-- Con el campo vacío y sin contraseña guardada, OpenSSH pide las credenciales que necesite en la terminal.
+- Con el campo vacío y sin contraseña guardada, el cliente SSH pide las credenciales que necesite en la terminal.
 - Al editar, deja el campo vacío y la casilla marcada para conservar la contraseña. Escribe otra para reemplazarla. Desmarca la casilla y guarda para quitarla.
 - Cambiar de host, usuario o puerto descarta la contraseña anterior al guardar. Eliminar el perfil también elimina su contraseña del Llavero.
 - La contraseña se presenta una vez por sesión. Si falla, vuelve a escribirla en la terminal. La huella del servidor, las frases de paso de las claves y el segundo factor se comprueban por separado.
@@ -88,9 +109,20 @@ En **Nueva conexión** o **Editar conexión**, escribe la contraseña SSH y elig
 
 Importar perfiles acepta un JSON de marcadores de Electerm sin cifrar. Se conservan el nombre, host, usuario, puerto y carpeta de conexiones SSH compatibles. No se importan contraseñas, claves ni comandos de inicio. Revisa el host antes de conectar.
 
-En Linux, los perfiles están en `$XDG_DATA_HOME/cl.puerto.terminal/puerto.sqlite3` (por defecto, bajo `~/.local/share`). En macOS se guardan en `~/Library/Application Support/cl.puerto.terminal/puerto.sqlite3`. La base local contiene metadatos y rutas de claves en claro. OpenSSH usa el agente y las frases de paso disponibles en el llavero de macOS. El historial lo gestiona cada shell. Cerrar una pestaña termina sus sesiones sin pedir confirmación.
+En Windows, los perfiles están en `%APPDATA%\cl.puerto.terminal\puerto.sqlite3` y las huellas de los servidores en la subcarpeta `hosts`. En Linux, los perfiles están en `$XDG_DATA_HOME/cl.puerto.terminal/puerto.sqlite3` (por defecto, bajo `~/.local/share`). En macOS se guardan en `~/Library/Application Support/cl.puerto.terminal/puerto.sqlite3`. La base local contiene metadatos y rutas de claves en claro. OpenSSH usa el agente y las frases de paso disponibles en el llavero de macOS. El historial lo gestiona cada shell. Cerrar una pestaña termina sus sesiones sin pedir confirmación.
 
 ## Compilación local
+
+### Windows
+
+Usa Node.js 22, Rust estable con la cadena MSVC de tu arquitectura, WebView2 y las herramientas de Visual Studio para desarrollo de escritorio con C++ y el SDK de Windows. Para ARM64 instala también las herramientas de compilación de C++ para ARM64. Ejecuta en PowerShell desde la raíz del repositorio.
+
+```powershell
+npm ci
+npm run tauri -- build --bundles nsis -- --locked
+```
+
+El instalador se genera en `src-tauri/target/release/bundle/nsis/`. El flujo [Puerto para Windows](https://github.com/spcanales/Puerto/actions/workflows/windows.yml) genera ambos instaladores en equipos de la arquitectura correspondiente. Comprueba la instalación, la arquitectura del ejecutable, el inicio y cierre de PowerShell, la desinstalación, el acceso al Administrador de credenciales y las conexiones SSH y SFTP con un servidor temporal.
 
 ### Debian 12
 
@@ -122,11 +154,11 @@ El paquete tiene firma local ad hoc. Para desarrollo usa `npm run tauri -- dev`.
 
 ## Alcance
 
-El explorador utiliza russh-sftp sobre un canal de la sesión OpenSSH activa. Admite operaciones individuales y en lote con archivos y carpetas. Las operaciones recursivas no siguen enlaces simbólicos. Al descargar o eliminar una carpeta con archivos especiales o nombres no admitidos, Puerto detiene la operación sobre esa carpeta. La aplicación incluye una redirección local por perfil.
+El explorador utiliza russh-sftp sobre un canal de la sesión SSH activa. Admite operaciones individuales y en lote con archivos y carpetas. Las operaciones recursivas no siguen enlaces simbólicos. Al descargar o eliminar una carpeta con archivos especiales o nombres no admitidos, Puerto detiene la operación sobre esa carpeta. La aplicación incluye una redirección local por perfil.
 
 ## Pruebas adicionales
 
-Tras compilar, `python3 tests/ssh_local.py` verifica el acceso por contraseña con un servidor temporal en 127.0.0.1. Usa `python3 tests/sftp_local.py` para probar la creación de carpetas, las transferencias recursivas, los contadores, el cambio de nombre, la edición, el borrado y el cierre de la sesión SSH local. Ambas pruebas requieren AsyncSSH y usan claves efímeras.
+En Windows, `python tests/windows_ssh.py` prueba la verificación de la huella, el inicio de sesión y las transferencias en dos canales SFTP. En macOS y Linux, `python3 tests/ssh_local.py` verifica el acceso por contraseña con un servidor temporal en 127.0.0.1. Usa `python3 tests/sftp_local.py` para probar la creación de carpetas, las transferencias recursivas, los contadores, el cambio de nombre, la edición, el borrado y el cierre de la sesión SSH local. Estas pruebas requieren AsyncSSH y usan claves efímeras.
 
 Para comprobar el Llavero, `cargo test --manifest-path src-tauri/Cargo.toml --release --features custom-protocol keychain_round_trip -- --ignored` crea y elimina una entrada de prueba.
 

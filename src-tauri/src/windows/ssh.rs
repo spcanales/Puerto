@@ -20,7 +20,11 @@ pub struct Host {
 impl Host {
     fn new(app: Option<tauri::AppHandle>, dir: PathBuf, host: &str, port: u16) -> Self {
         let label = format!("[{}]:{}", host.to_ascii_lowercase(), port);
-        let file = dir.join(format!("{:x}.sha256", Sha256::digest(label.as_bytes())));
+        let name: String = Sha256::digest(label.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let file = dir.join(format!("{name}.sha256"));
         Self { app, label, file }
     }
 }
@@ -240,11 +244,9 @@ async fn authenticate(
 }
 
 async fn open(host: Host, p: &Profile) -> Res<client::Handle<Host>> {
-    let config = client::Config {
-        keepalive_interval: Some(Duration::from_secs(30)),
-        keepalive_max: 3,
-        ..Default::default()
-    };
+    let mut config = client::Config::default();
+    config.keepalive_interval = Some(Duration::from_secs(30));
+    config.keepalive_max = 3;
     let stream = timeout(
         Duration::from_secs(15),
         tokio::net::TcpStream::connect((p.host.as_str(), p.port.unwrap_or(22))),
@@ -407,6 +409,7 @@ mod tests {
         assert_eq!(fs::read(&copy).unwrap(), data);
         assert!(b.download(&target, &copy, false).await.is_err());
         assert_eq!(hash, b.download(&target, &copy, true).await.unwrap());
+        files::verify_windows_tree(&a, &b, &dir, &root).await;
         view.close();
         assert!(a.scan(".").await.is_err());
         assert!(!ssh.is_closed());

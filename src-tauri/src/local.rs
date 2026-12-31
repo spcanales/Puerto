@@ -2,10 +2,16 @@ use super::*;
 use tokio::fs::OpenOptions;
 
 pub fn directory() -> fs::DirBuilder {
-    let mut dir = fs::DirBuilder::new();
+    #[cfg(windows)]
+    {
+        fs::DirBuilder::new()
+    }
     #[cfg(unix)]
-    dir.mode(0o700);
-    dir
+    {
+        let mut dir = fs::DirBuilder::new();
+        dir.mode(0o700);
+        dir
+    }
 }
 
 pub fn create_options() -> OpenOptions {

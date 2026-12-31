@@ -436,7 +436,29 @@ async fn download_dir(
     result
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, windows))]
+pub(crate) async fn verify_windows_tree(a: &Remote, b: &Remote, dir: &str, root: &Path) {
+    let src = root.join("Pruebas con ñ");
+    fs::create_dir_all(src.join("nivel/vacía")).unwrap();
+    fs::write(src.join("nivel/.config"), b"contenido").unwrap();
+    let plan = transfer::Plan::read(|| Ok(()), dir, vec![src]).unwrap();
+    let sent = plan.send(a, None, &editing::Edits::default(), 1).await;
+    assert!(sent.errors.is_empty(), "{:?}", sent.errors);
+    let entries = b.scan(dir).await.unwrap().entries;
+    let item = entries
+        .into_iter()
+        .find(|e| e.name == "Pruebas con ñ")
+        .unwrap();
+    let dest = root.join("Descargas");
+    fs::create_dir(&dest).unwrap();
+    let received = download_into(b, dir, &[item], &dest).await;
+    assert!(received.errors.is_empty(), "{:?}", received.errors);
+    let nested = dest.join("Pruebas con ñ/nivel");
+    assert!(nested.join("vacía").is_dir());
+    assert_eq!(fs::read(nested.join(".config")).unwrap(), b"contenido");
+}
+
+#[cfg(test)]
 async fn download_into(remote: &Remote, dir: &str, items: &[Entry], dest: &Path) -> Report {
     download_batch(remote, dir, items, &dest.canonicalize().unwrap(), None).await
 }
