@@ -149,11 +149,13 @@ La etiqueta fija el commit y la versión para todos los paquetes. El flujo ajust
 
 El paquete de Apple Silicon se publica de forma independiente de los otros cinco binarios y del ZIP de fuentes. Las subidas al mismo release se hacen por turnos. Cada una comprueba los SHA-256 con GitHub y actualiza `SHA256SUMS` con los paquetes ya disponibles. Solo los trabajos de publicación pueden escribir en el release.
 
-**Coordinar Apple Silicon** inicia [una ejecución independiente](.github/workflows/arm64.yml) en `macos-26`. Si sigue en cola **5 minutos** desde su creación sin equipo asignado ni pasos ejecutados, pide un Mac Intel (`macos-15-intel`) para compilar ARM64. También activa el respaldo si GitHub cancela o falla al asignar el equipo antes de ese plazo. El respaldo ejecuta las pruebas en Intel y verifica la arquitectura ARM64, la versión, el identificador y la firma de la app extraída del ZIP.
+**Iniciar Apple Silicon** solicita un Mac nativo (`macos-26`), deja un enlace en el resumen y termina. Sigue el resultado y los reintentos en [Puerto · Apple Silicon](https://github.com/spcanales/Puerto/actions/workflows/arm64.yml). Cada compilación ARM64 publica su ZIP en cuanto termina correctamente, aunque el flujo principal ya haya finalizado.
 
-El coordinador usa un equipo Ubuntu y consulta Actions cada 10 segundos. Cuando una compilación termina correctamente y su ZIP está disponible, **cancela la otra ejecución por su identificador**, incluso si sigue en cola. En ese caso GitHub la retira sin asignarle un Mac. Si ambas terminan juntas, se publica un solo ZIP. La cancelación aparece en Actions como `cancelled` y deja que el flujo principal y el paquete Intel (`x86_64`) continúen.
+El entorno `puerto-arm64-5min` usa el [temporizador de GitHub](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#wait-timer) de **5 minutos**. Durante la espera GitHub mantiene el trabajo en `waiting` sin reservar un equipo Ubuntu ni consumir minutos. Al vencer el plazo, un trabajo breve comprueba la cola una sola vez. Si el Mac sigue sin asignar o la asignación falló, pide un Mac Intel (`macos-15-intel`) para compilar ARM64. Una compilación nativa en curso o completada no activa el respaldo.
 
-Solo el coordinador tiene `actions: write` para iniciar y cancelar las compilaciones. Antes de cancelar comprueba el flujo, el commit, el identificador y el intento de la publicación. Cada Mac solo tiene acceso de lectura al repositorio.
+Después de verificar el ZIP y subirlo a Actions, el ganador cancela la otra ejecución por su identificador, incluso si sigue en cola. Si ambas terminan juntas, el bloqueo de publicación conserva un solo ZIP. Los Mac tienen acceso de lectura al repositorio. Solo los trabajos breves que inician o cancelan ejecuciones tienen `actions: write`.
+
+Para reproducir la configuración en otro repositorio, crea el entorno `puerto-arm64-5min` en **Settings → Environments**, activa **Wait timer** y guarda **5** minutos. El flujo usa `deployment: false` para aplicar la espera sin registrar un despliegue.
 
 Si otro workflow crea el release con [`GITHUB_TOKEN`](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow), inicia **Publicar Puerto** con `workflow_dispatch` después de publicarlo.
 

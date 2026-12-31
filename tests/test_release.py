@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from scripts import arm64_runs as arm
+from scripts import arm64 as arm
 from scripts.release import PACKAGES, SUMS, Release, jobs, main, publish, version
 
 
@@ -38,148 +38,144 @@ class FakeRelease(Release):
 
 
 class ArmRunsTests(unittest.TestCase):
-    job = dict(status="queued", conclusion=None, runner_id=None, runner_name=None, steps=[],
-               created_at="1970-01-01T00:00:00Z", started_at="1970-01-01T00:00:01Z")
+    job = dict(name="Compilar ARM64 (native)", status="queued", conclusion=None,
+               runner_id=None, runner_name=None, steps=[], created_at="1970-01-01T00:00:00Z",
+               started_at="1970-01-01T00:00:01Z")
 
     def setUp(self):
-        env = patch.dict(os.environ, GITHUB_REPOSITORY="example/puerto", GITHUB_RUN_ID="123",
-                         GITHUB_RUN_ATTEMPT="2", GITHUB_REF_NAME="main", GITHUB_SHA="abc",
-                         TAG="v1.2.3", SOURCE_SHA="def", TARGET="all")
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.output = Path(temp.name) / "outputs"
+        self.summary = Path(temp.name) / "summary"
+        env = patch.dict(os.environ, GITHUB_REPOSITORY="example/puerto", GITHUB_RUN_ID="11",
+                         GITHUB_RUN_ATTEMPT="1", GITHUB_REF_NAME="main", GITHUB_SHA="abc",
+                         TAG="v1.2.3", SOURCE_SHA="def", TARGET="all", RELEASE_ID="88",
+                         MAC_MODE="native", MODE="test", PARENT="123-2", PEER="22",
+                         GITHUB_OUTPUT=str(self.output), GITHUB_STEP_SUMMARY=str(self.summary))
         env.start()
         self.addCleanup(env.stop)
         sleep = patch.object(arm.time, "sleep")
         self.sleep = sleep.start()
         self.addCleanup(sleep.stop)
-        self.build = arm.AppleBuild()
 
-    def test_backup_after_five_minutes_without_assignment_only(self):
+    def test_start_leaves_immediately_with_link_and_no_polling(self):
+        with patch.object(arm, "api", return_value=dict(workflow_run_id=22, html_url="link")) as api:
+            arm.main("start")
+            api.assert_called_once_with("workflows/arm64.yml/dispatches",
+                                        dict(ref="main", inputs=dict(parent="11-1", mode="native",
+                                             tag="v1.2.3", source="def", release="88",
+                                             operation="test", native="")))
+        self.assertEqual(self.output.read_text(), "run=22\n")
+        self.assertIn("(link)", self.summary.read_text())
+        self.sleep.assert_not_called()
+
+    def test_manual_cross_does_not_start_native(self):
+        with patch.dict(os.environ, TARGET="macos-arm64-cross", MODE="recover"), \
+                patch.object(arm, "api", return_value=dict(workflow_run_id=22, html_url="link")) as api:
+            arm.main("start")
+            self.assertEqual(api.call_count, 1)
+            inputs = api.call_args.args[1]["inputs"]
+            self.assertEqual((inputs["mode"], inputs["operation"], inputs["native"]), ("cross", "recover", ""))
+        self.sleep.assert_not_called()
+
+    def test_timer_checks_only_the_native_build_once_at_five_minutes(self):
         self.assertFalse(arm.needs_backup(self.job, 299))
         self.assertTrue(arm.needs_backup(self.job, 300))
+        answers = [{"jobs": [dict(name="Temporizador"), self.job]}, dict(workflow_run_id=22, html_url="link")]
+        with patch.object(arm.time, "time", return_value=300), patch.object(arm, "api", side_effect=answers) as api:
+            arm.main("backup")
+            self.assertEqual(api.call_count, 2)
+            self.assertEqual(api.call_args_list[0].args, ("runs/11/attempts/1/jobs",))
+            api.assert_called_with("workflows/arm64.yml/dispatches",
+                                   dict(ref="main", inputs=dict(parent="123-2", mode="cross",
+                                        tag="v1.2.3", source="def", release="88", operation="test", native="11")))
+        self.assertEqual(self.output.read_text(), "run=22\n")
+        self.sleep.assert_not_called()
+
+    def test_no_backup_for_assigned_or_completed_build(self):
         for change in [dict(runner_id=7), dict(runner_name="Mac"), dict(steps=[{}]),
-                       dict(status="in_progress"), dict(status="completed", conclusion="success")]:
-            self.assertFalse(arm.needs_backup(dict(self.job, **change), 310))
+                       dict(status="in_progress"), dict(status="completed", conclusion="success"),
+                       dict(status="completed", conclusion="failure", runner_id=7)]:
+            with patch.object(arm, "api", return_value={"jobs": [dict(self.job, **change)]}) as api:
+                arm.main("backup")
+                api.assert_called_once_with("runs/11/attempts/1/jobs")
+        self.assertFalse(self.output.exists())
+        self.sleep.assert_not_called()
+
+    def test_assignment_failed_before_receiving_a_mac(self):
         for reason in ("cancelled", "failure", "timed_out"):
             failed = dict(self.job, status="completed", conclusion=reason)
-            self.assertTrue(arm.needs_backup(failed, 15))
-            self.assertFalse(arm.needs_backup(dict(failed, runner_id=7), 500))
+            self.assertTrue(arm.needs_backup(failed, 300))
+            self.assertFalse(arm.needs_backup(dict(failed, runner_id=7), 300))
 
-    def state(self, mode, status="queued", conclusion=None):
-        return dict(id=11 if mode == "native" else 22, run_attempt=1, head_sha="abc",
-                    status=status, conclusion=conclusion, event="workflow_dispatch",
-                    path=".github/workflows/arm64.yml", display_title=f"ARM64 · {mode} · v1.2.3 · 123-2")
+    def test_missing_timer_or_ambiguous_job_never_requests_an_early_mac(self):
+        for jobs in ([], [self.job, self.job], [self.job]):
+            with patch.object(arm.time, "time", return_value=30), \
+                    patch.object(arm, "api", return_value={"jobs": jobs}) as api:
+                with self.assertRaises((ValueError, RuntimeError)):
+                    arm.main("backup")
+                self.assertEqual(api.call_count, 1)
+        self.sleep.assert_not_called()
+
+    def test_no_recursive_or_duplicate_backup(self):
+        for env in (dict(GITHUB_RUN_ATTEMPT="2"), dict(MAC_MODE="cross")):
+            with patch.dict(os.environ, **env), patch.object(arm, "api") as api:
+                with self.assertRaises(ValueError):
+                    arm.main("backup")
+                api.assert_not_called()
 
     @staticmethod
-    def artifact(mode, **changes):
+    def state(mode="cross", **changes):
+        data = dict(id=22, run_attempt=1, head_sha="abc", status="in_progress",
+                    event="workflow_dispatch", path=".github/workflows/arm64.yml",
+                    display_title=f"ARM64 · {mode} · v1.2.3 · 123-2")
+        return dict(data, **changes)
+
+    @staticmethod
+    def artifact(mode="native", **changes):
         item = dict(name=arm.ARTIFACTS[mode], expired=False, size_in_bytes=7)
         return {"artifacts": [dict(item, **changes)]}
 
-    def race(self, winner, status):
-        native = self.state("native")
-        cross = self.state("cross", status)
-        complete = self.state(winner, "completed", "success")
-        loser = native if winner == "cross" else cross
-        answers = [{"workflow_run_id": 11, "html_url": "native"}, native,
-                   {"jobs": [self.job]}, {"workflow_run_id": 22, "html_url": "cross"}]
-        if winner == "cross":
-            answers.extend([native, cross, native])
-        answers.extend([complete, self.artifact(winner), loser])
-        if status != "completed":
-            answers.append({})
-        with patch.object(arm, "api", side_effect=answers) as api:
-            self.assertEqual(self.build.coordinate(), (complete["id"], arm.ARTIFACTS[winner]))
-            return [c.args for c in api.call_args_list if len(c.args) == 2]
+    def test_winner_cancels_only_the_peer_still_queued_or_running(self):
+        for mode, peer in (("native", "cross"), ("cross", "native")):
+            for status in ("queued", "in_progress", "completed"):
+                job = dict(name=f"Compilar ARM64 ({peer})", status=status)
+                answers = [self.artifact(mode), self.state(peer), {"jobs": [job]}, {}]
+                with patch.dict(os.environ, MAC_MODE=mode), patch.object(arm, "api", side_effect=answers) as api:
+                    arm.main("cancel")
+                    calls = [c.args for c in api.call_args_list]
+                    self.assertEqual(calls[0], ("runs/11/artifacts",))
+                    self.assertEqual(calls[2], ("runs/22/attempts/1/jobs",))
+                    self.assertEqual(calls[3:], [] if status == "completed" else [("runs/22/cancel", {})])
+        self.sleep.assert_not_called()
 
-    def test_cross_cancels_queued_native_without_runner(self):
-        calls = self.race("cross", "queued")
-        self.assertEqual(calls[-1], ("runs/11/cancel", {}))
-        self.assertEqual([c[1]["inputs"]["mode"] for c in calls[:-1]], ["native", "cross"])
+    def test_missing_or_invalid_artifact_never_cancels(self):
+        for files in ({"artifacts": []}, self.artifact(expired=True),
+                      self.artifact(name="other"), self.artifact(size_in_bytes=0)):
+            with patch.object(arm, "api", return_value=files) as api:
+                with self.assertRaises(ValueError):
+                    arm.main("cancel")
+                self.assertTrue(all(c.args == ("runs/11/artifacts",) for c in api.call_args_list))
 
-    def test_native_cancels_queued_or_running_backup(self):
-        for status in ("queued", "in_progress", "completed"):
-            self.build = arm.AppleBuild()
-            calls = self.race("native", status)
-            cancellations = [c for c in calls if c[0].endswith("/cancel")]
-            self.assertEqual(cancellations, [] if status == "completed" else [("runs/22/cancel", {})])
-
-    def test_missing_or_invalid_artifact_does_not_cancel_other_run(self):
-        for change in (dict(expired=True), dict(name="other"), dict(size_in_bytes=0)):
-            answers = [{"workflow_run_id": 11, "html_url": "native"}, self.state("native"),
-                       {"jobs": [self.job]}, {"workflow_run_id": 22, "html_url": "cross"},
-                       self.state("native", "completed", "success"), *[self.artifact("native", **change)] * 3,
-                       self.state("cross", "completed", "success"), self.artifact("cross")]
-            with patch.object(arm, "api", side_effect=answers) as api:
-                self.assertEqual(arm.AppleBuild().coordinate(), (22, "puerto-macos-arm64-cross"))
-                self.assertFalse(any(c.args[0].endswith("/cancel") for c in api.call_args_list))
-
-    def test_manual_cross_dispatch_checks_attempt_and_source(self):
-        answers = [{"workflow_run_id": 22, "html_url": "cross"}, self.state("cross", "completed", "success"),
-                   {"artifacts": []}, self.artifact("cross")]
-        with patch.object(arm, "api", side_effect=answers) as api:
-            self.assertEqual(self.build.coordinate(True), (22, "puerto-macos-arm64-cross"))
-            self.assertEqual(api.call_args_list[0].args, ("workflows/arm64.yml/dispatches",
-                             dict(ref="main", inputs=dict(parent="123-2", mode="cross",
-                                                         tag="v1.2.3", source="def"))))
-            self.assertEqual(api.call_count, 4)
-
-    def test_release_dispatch_uses_the_tag_and_reports_only_the_winner(self):
-        answers = [{"workflow_run_id": 11, "html_url": "native"},
-                   self.state("native", "completed", "success"), self.artifact("native")]
-        with TemporaryDirectory() as temp, patch.object(arm, "api", side_effect=answers) as api, \
-                patch.object(arm.signal, "signal"):
-            output = Path(temp) / "outputs"
-            with patch.dict(os.environ, GITHUB_OUTPUT=str(output), GITHUB_REF_NAME="v1.2.3",
-                            SOURCE_SHA="abc"):
-                arm.main()
-            self.assertEqual(api.call_args_list[0].args[1]["ref"], "v1.2.3")
-            self.assertEqual(output.read_text().splitlines(), ["run=11", "artifact=puerto-macos-arm64"])
-
-    def test_failed_worker_cannot_cancel_an_active_build(self):
-        answers = [{"workflow_run_id": 11, "html_url": "native"}, self.state("native"),
-                   {"jobs": [self.job]}, {"workflow_run_id": 22, "html_url": "cross"},
-                   self.state("native", "completed", "failure"), self.state("cross", "in_progress"),
-                   self.state("cross", "completed", "success"), self.artifact("cross")]
-        with patch.object(arm, "api", side_effect=answers) as api:
-            self.assertEqual(self.build.coordinate(), (22, "puerto-macos-arm64-cross"))
-            self.assertFalse(any(c.args[0].endswith("/cancel") for c in api.call_args_list))
-
-    def test_interrupted_coordinator_cleans_up_both_workers(self):
-        answers = [{"workflow_run_id": 11, "html_url": "native"}, self.state("native"),
-                   {"jobs": [self.job]}, {"workflow_run_id": 22, "html_url": "cross"},
-                   KeyboardInterrupt(), self.state("native"), {}, self.state("cross"), {}]
-        with patch.object(arm, "api", side_effect=answers) as api, patch.object(arm.signal, "signal"):
-            with self.assertRaises(KeyboardInterrupt):
-                arm.main()
-            self.assertEqual([c.args for c in api.call_args_list if c.args[0].endswith("/cancel")],
-                             [("runs/11/cancel", {}), ("runs/22/cancel", {})])
-
-    def test_wait_for_run_name_but_never_cancel_foreign_run_or_rerun(self):
-        self.build.runs["native"] = 11
-        state = self.state("native")
-        with patch.object(arm, "api", side_effect=[dict(state, display_title="Puerto"), state, {}]) as api:
-            self.build.cancel("native")
-            api.assert_called_with("runs/11/cancel", {})
-            self.sleep.assert_called_once_with(2)
+    def test_never_cancel_self_parent_foreign_run_or_rerun(self):
+        for invalid in ("123", "11", "0", "abc"):
+            with patch.dict(os.environ, PEER=invalid), patch.object(arm, "api") as api:
+                with self.assertRaises(ValueError):
+                    arm.main("cancel")
+                api.assert_not_called()
         for change in (dict(id=99), dict(run_attempt=2), dict(path="release.yml"),
                        dict(event="push"), dict(head_sha="other"), dict(display_title="another")):
-            with patch.object(arm, "api", return_value=dict(state, **change)) as api:
+            with patch.object(arm, "api", side_effect=[self.artifact()] + [self.state(**change)] * 3) as api:
                 with self.assertRaises(ValueError):
-                    self.build.cancel("native")
-                self.assertTrue(all(c.args == ("runs/11",) for c in api.call_args_list))
-
-    def test_parent_and_duplicate_run_ids_rejected(self):
-        self.build.runs["native"] = 11
-        for run in (123, 11, 0, None):
-            with patch.object(arm, "api", return_value={"workflow_run_id": run}):
-                with self.assertRaises(ValueError):
-                    self.build.start("cross")
-        self.assertEqual(self.build.runs, {"native": 11})
+                    arm.main("cancel")
+                self.assertTrue(all(len(c.args) == 1 for c in api.call_args_list))
 
     def test_retry_get_but_never_duplicate_a_dispatch(self):
         failure = subprocess.TimeoutExpired("gh", 20)
         with patch.object(arm.subprocess, "check_output", side_effect=[failure, b"{}", failure]) as gh:
             self.assertEqual(arm.api("runs/11"), {})
             with self.assertRaises(subprocess.TimeoutExpired):
-                self.build.start("native")
+                arm.main("start")
             self.assertEqual(gh.call_count, 3)
 
 
@@ -337,6 +333,26 @@ class ReleaseTests(unittest.TestCase):
             os.environ["GITHUB_SHA"] = "changed"
             with self.assertRaisesRegex(ValueError, "etiqueta"):
                 main("plan")
+
+    def test_apple_publish_from_automatic_tag_requires_matching_ref_sha_and_release(self):
+        self.make("macos-arm64")
+        env = dict(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REPOSITORY="example/puerto",
+                   GITHUB_REF="refs/tags/v1.2.3", TAG="v1.2.3", GITHUB_SHA="abc", SOURCE_SHA="abc",
+                   RELEASE_ID="10", MATRIX='{"include":[{"id":"macos-arm64"}]}', MODE="test")
+        with patch.dict(os.environ, env), patch.object(Release, "api", self.release.api), \
+                patch("scripts.release.publish", side_effect=lambda r, keys, mode:
+                      publish(r, keys, mode, self.root)):
+            main("publish")
+            self.assertFalse(self.release.writes)
+            with self.assertRaises(ValueError):
+                main("plan")
+            for changes in [dict(GITHUB_REF="refs/heads/dev"), dict(GITHUB_REF="refs/tags/v1.2.4"),
+                            dict(GITHUB_SHA="changed"), dict(SOURCE_SHA="other"), dict(RELEASE_ID="11")]:
+                with patch.dict(os.environ, changes), self.assertRaises(ValueError):
+                    main("publish")
+            os.environ["MODE"] = "recover"
+            main("publish")
+            self.assertEqual(self.release.writes, [self.names["macos-arm64"], SUMS])
 
     def test_changed_tag_or_release(self):
         self.release.commit = "different"
