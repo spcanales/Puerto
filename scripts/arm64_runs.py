@@ -67,14 +67,20 @@ class AppleBuild:
         # Only trust the exact dispatch this parent attempt created. Never
         # search by tag or cancel a later manual rerun of a previous worker.
         run = self.runs[mode]
-        data = api(f"runs/{run}")
-        title = f"ARM64 · {mode} · {self.tag} · {self.parent}"
-        if (data["id"] != run or data["run_attempt"] != 1
-                or data["path"] != f".github/workflows/{WORKFLOW}"
-                or data["event"] != "workflow_dispatch" or data["display_title"] != title
-                or data["head_sha"] != os.environ["GITHUB_SHA"]):
-            raise ValueError(f"La ejecución {run} no pertenece a este intento de Puerto")
-        return data
+        expected = dict(id=run, run_attempt=1, path=f".github/workflows/{WORKFLOW}",
+                        event="workflow_dispatch", head_sha=os.environ["GITHUB_SHA"],
+                        display_title=f"ARM64 · {mode} · {self.tag} · {self.parent}")
+        # The dispatch can return before GitHub has evaluated run-name.
+        for delay in (0, 2, 4, 8, 12):
+            if delay:
+                time.sleep(delay)
+            data = api(f"runs/{run}")
+            mismatch = [key for key, value in expected.items() if data.get(key) != value]
+            if not mismatch:
+                return data
+            if mismatch != ["display_title"]:
+                break
+        raise ValueError(f"Ejecución ARM64 {run} no verificada ({', '.join(mismatch)})")
 
     def cancel(self, mode):
         run = self.runs[mode]
@@ -94,10 +100,15 @@ class AppleBuild:
 
     def usable(self, mode):
         run = self.runs[mode]
-        items = api(f"runs/{run}/artifacts")["artifacts"]
-        files = [item for item in items if item["name"] == ARTIFACTS[mode]
-                 and not item["expired"] and item["size_in_bytes"] > 0]
-        return len(files) == 1
+        for delay in (0, 2, 4):
+            if delay:
+                time.sleep(delay)
+            items = api(f"runs/{run}/artifacts")["artifacts"]
+            files = [item for item in items if item["name"] == ARTIFACTS[mode]
+                     and not item["expired"] and item["size_in_bytes"] > 0]
+            if len(files) == 1:
+                return True
+        return False
 
     def coordinate(self, cross_only=False):
         self.start("cross" if cross_only else "native")
@@ -142,7 +153,7 @@ def main():
     signal.signal(signal.SIGTERM, interrupted)
     try:
         run, artifact = build.coordinate(os.environ["TARGET"] == "macos-arm64-cross")
-    except (KeyboardInterrupt, SystemExit):
+    except (KeyboardInterrupt, SystemExit, Exception):
         for mode in build.runs:
             try:
                 build.cancel(mode)
