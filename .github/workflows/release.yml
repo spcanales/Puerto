@@ -94,24 +94,21 @@ jobs:
   apple:
     needs: plan
     if: needs.plan.outputs.apple != ''
-    name: Coordinar Apple Silicon
+    name: Iniciar Apple Silicon
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 3
     permissions:
       contents: read
       actions: write
-    outputs:
-      run: ${{ steps.result.outputs.run }}
-      artifact: ${{ steps.result.outputs.artifact }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - id: result
-        run: python3 scripts/arm64_runs.py
+      - run: python3 scripts/arm64.py start
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ needs.plan.outputs.sha }}
+          RELEASE_ID: ${{ needs.plan.outputs.release }}
 
   publish:
     needs: [plan, build]
@@ -121,7 +118,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
-    concurrency: &release_lock
+    concurrency:
       group: puerto-assets-${{ needs.plan.outputs.release }}
       queue: max
     env:
@@ -135,31 +132,8 @@ jobs:
         with:
           pattern: puerto-*
           path: artifacts
-      - &publish_packages
-        run: python3 scripts/release.py publish
+      - run: python3 scripts/release.py publish
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ needs.plan.outputs.release }}
           SOURCE_SHA: ${{ needs.plan.outputs.sha }}
-
-  publish_apple:
-    needs: [plan, apple]
-    if: needs.apple.outputs.run != '' && needs.apple.outputs.artifact != ''
-    runs-on: ubuntu-24.04
-    permissions:
-      actions: read
-      contents: write
-    concurrency: *release_lock
-    env:
-      MATRIX: ${{ needs.plan.outputs.apple }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ needs.apple.outputs.run }}
-          name: ${{ needs.apple.outputs.artifact }}
-          path: artifacts
-      - *publish_packages

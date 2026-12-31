@@ -20,20 +20,35 @@ on:
         description: Ejecución e intento de Publicar Puerto
         required: true
         type: string
+      release:
+        description: Identificador del release
+        required: true
+        type: string
+      operation:
+        description: Operación solicitada desde Publicar Puerto
+        type: choice
+        options: [test, recover]
+        default: test
+      native:
+        description: Ejecución nativa que solicitó el respaldo
+        required: false
+        type: string
 
-# One Mac per run. The release coordinator cancels just this run by ID.
 permissions:
   contents: read
+env:
+  TAG: ${{ inputs.tag }}
+  SOURCE_SHA: ${{ inputs.source }}
+  RELEASE_ID: ${{ inputs.release }}
+  MODE: ${{ inputs.operation }}
+  MAC_MODE: ${{ inputs.mode }}
+  PARENT: ${{ inputs.parent }}
 
 jobs:
   build:
     name: Compilar ARM64 (${{ inputs.mode }})
     runs-on: ${{ inputs.mode == 'native' && 'macos-26' || 'macos-15-intel' }}
     timeout-minutes: 60
-    env:
-      TAG: ${{ inputs.tag }}
-      MAC_MODE: ${{ inputs.mode }}
-      SOURCE_SHA: ${{ inputs.source }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -60,3 +75,68 @@ jobs:
           path: source/packages/Puerto-*-macOS-arm64.zip
           if-no-files-found: error
           retention-days: 30
+
+  backup:
+    name: Comprobar la cola a los 5 minutos
+    if: inputs.mode == 'native' && github.run_attempt == '1'
+    # GitHub enforces the timer before assigning a runner.
+    environment:
+      name: puerto-arm64-5min
+      deployment: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: check
+        run: python3 scripts/arm64.py backup
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  cancel_peer:
+    name: Cancelar el Mac redundante
+    needs: [build, backup]
+    if: >-
+      !cancelled() && needs.build.result == 'success' && github.run_attempt == '1' &&
+      (needs.backup.outputs.run != '' || inputs.native != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python3 scripts/arm64.py cancel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PEER: ${{ needs.backup.outputs.run || inputs.native }}
+
+  publish:
+    name: Publicar Apple Silicon
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: puerto-assets-${{ inputs.release }}
+      queue: max
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.mode == 'native' && 'puerto-macos-arm64' || 'puerto-macos-arm64-cross' }}
+          path: artifacts
+      - run: python3 scripts/release.py publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MATRIX: '{"include":[{"id":"macos-arm64"}]}'
