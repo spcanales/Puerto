@@ -1,3 +1,4 @@
+pub mod paste;
 use super::*;
 use crate::conflict::{local_info, Batch, Resolution};
 use crate::remote::{join, leaf, Browser, Entry, Listing, Remote};

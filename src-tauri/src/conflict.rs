@@ -14,6 +14,7 @@ pub struct Conflict {
     existing: Option<u64>,
     incoming: u64,
     replaceable: bool,
+    folder: bool,
     suggested: String,
     error: Option<String>,
 }
@@ -77,6 +78,7 @@ pub struct Batch {
     upload: bool,
     planned: HashSet<PathBuf>,
     policy: Option<Choice>,
+    pub folder: bool,
 }
 
 fn key(upload: bool, path: &Path) -> PathBuf {
@@ -112,6 +114,7 @@ impl Batch {
             upload,
             planned: paths.map(|p| key(upload, &p)).collect(),
             policy: None,
+            folder: false,
         }
     }
 
@@ -149,7 +152,8 @@ impl Batch {
         existing: Option<u64>,
         root: bool,
     ) -> Res<Resolution> {
-        let replaceable = existing.is_some() && (!self.upload || remote.can_replace());
+        let replaceable =
+            !self.folder && existing.is_some() && (!self.upload || remote.can_replace());
         let mut error = None;
         loop {
             remote.checkpoint().await?;
@@ -166,6 +170,7 @@ impl Batch {
                     existing,
                     incoming,
                     replaceable,
+                    folder: self.folder,
                     suggested: suggested.clone(),
                     error: error.take(),
                 };

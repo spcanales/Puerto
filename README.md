@@ -1,4 +1,4 @@
-# Puerto 0.9.0
+# Puerto 0.10.0
 
 by sp001
 
@@ -23,6 +23,10 @@ El proyecto toma como base [Electerm](https://github.com/electerm/electerm) y re
 
 ![Explorador SFTP junto a la terminal de Puerto, con una subida al 41 % y una descarga al 75 %](puerto-archivos.jpg)
 
+- Selecciona archivos y carpetas, elige **Copiar** (⌘C) o **Cortar** (⌘X), abre otra carpeta del mismo explorador y pulsa **Pegar aquí** (⌘V). Cortar deja los originales en su sitio hasta que pegues. El portapapeles pertenece a esa sesión SFTP.
+- Para mover la selección, arrástrala sobre una carpeta o sobre **↑** para subirla un nivel. **Esc** cancela el arrastre. El servidor mueve cada elemento mediante un cambio de ruta y puede rechazar movimientos entre volúmenes.
+- Las copias incluyen archivos ocultos y carpetas vacías y omiten enlaces simbólicos. Puerto usa la extensión SFTP `copy-data` si está disponible. En su ausencia, transfiere los datos por bloques a través del Mac sin guardar una copia local en disco.
+- Si una carpeta tiene el mismo nombre, elige **Omitir** o **Renombrar**. Al cancelar se conservan los movimientos completados y las partes de la carpeta ya copiadas.
 - Arrastra carpetas y archivos juntos desde Finder al explorador de Puerto. También puedes usar **Subir carpeta** o **Subir archivos**. Revisa la ruta y el recuento antes de confirmar la subida. Se incluyen los archivos ocultos y las carpetas vacías. Se omiten los enlaces simbólicos y los archivos especiales. Las carpetas existentes se combinan sin borrar los demás archivos.
 - Si el archivo ya existe, revisa la ruta y ambos tamaños. **Sobrescribir** sustituye el archivo de destino. **Omitir** conserva el existente y continúa con el siguiente. **Renombrar** guarda ambas versiones. Puedes editar el nombre propuesto, por ejemplo `Informe (1).pdf`.
 - **Aplicar a todos** repite la decisión para los siguientes conflictos del mismo lote, incluidas las subcarpetas. Al renombrar, Puerto numera cada copia con un nombre libre. No se aplica a otras transferencias. Si el destino es un enlace, una carpeta o el servidor no admite reemplazo seguro, solo puedes omitir o renombrar.

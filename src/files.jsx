@@ -13,6 +13,10 @@ import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { confirm } from '@tauri-apps/plugin-dialog'
 import {
+  Copy,
+  Scissors,
+  ClipboardPaste,
+  FolderInput,
   ArrowUp,
   ChevronDown,
   ChevronRight,
@@ -44,8 +48,49 @@ import {
   TextCursorInput,
 } from 'lucide-react'
 import { Icon } from './panels'
-import { selectFiles, visibleItems, hasActiveEdit } from './selection'
+import {
+  selectFiles,
+  visibleItems,
+  hasActiveEdit,
+  canPaste,
+  afterMove,
+} from './selection'
 
+import { useRemoteDrag } from './remoteDrag'
+
+function operation(job) {
+  if (job.paste === 'move')
+    return {
+      label: 'Movimiento',
+      activity: 'Moviendo',
+      done: 'Movimiento completado',
+      title: 'Mover en el servidor',
+      Icon: FolderInput,
+    }
+  if (job.paste === 'copy')
+    return {
+      label: 'Copia',
+      activity: 'Copiando',
+      done: 'Copia completada',
+      title: 'Copiar en el servidor',
+      Icon: Copy,
+    }
+  return job.upload
+    ? {
+        label: 'Subida',
+        activity: 'Subiendo',
+        done: 'Subida completada',
+        title: 'Subida al servidor',
+        Icon: Upload,
+      }
+    : {
+        label: 'Descarga',
+        activity: 'Descargando',
+        done: 'Descarga completada',
+        title: 'Descarga al Mac',
+        Icon: Download,
+      }
+}
 const status = {
   watching: 'Se subirá al guardar',
   saved: 'Guardado en el servidor',
@@ -154,6 +199,7 @@ function ConflictDialog({ job, conflict, request, defer }) {
   const [busy, setBusy] = useState(false)
   const [error, fail] = useState(conflict.error)
   const { path, existing, incoming, replaceable, token } = conflict
+  const { title, Icon: Direction } = operation(job)
   const original = path.split('/').pop()
   const valid =
     name.trim() &&
@@ -198,35 +244,40 @@ function ConflictDialog({ job, conflict, request, defer }) {
       }}
     >
       <header>
-        <h2 id="conflict-title">El archivo ya existe</h2>
+        <h2 id="conflict-title">
+          {conflict.folder
+            ? 'Ya existe un elemento con ese nombre'
+            : 'El archivo ya existe'}
+        </h2>
         <Icon title="Resolver más tarde" disabled={busy} onClick={defer}>
           <X />
         </Icon>
       </header>
       <div className="conflict-destination">
         <strong>
-          {job.upload ? <Upload /> : <Download />}
-          {job.upload ? 'Subida al servidor' : 'Descarga al Mac'}
+          <Direction /> {title}
         </strong>
         <div className="scroll" title={path}>
           {path.slice(0, -original.length)}
           <b>{original}</b>
         </div>
         <small>
-          Entrante · {size(incoming)}{' '}
+          {conflict.folder ? 'Carpeta' : 'Entrante · ' + size(incoming)}{' '}
           {existing != null && '  /  Actual · ' + size(existing)}
         </small>
       </div>
       {!replaceable && (
         <p>
-          {existing == null
-            ? 'El destino es una carpeta, un enlace o un archivo especial.'
-            : 'El servidor no permite reemplazar archivos de forma segura.'}{' '}
-          Puedes omitirlo o renombrar la copia.
+          {conflict.folder
+            ? 'Se conservará el destino existente.'
+            : existing == null
+              ? 'El destino es una carpeta, un enlace o un archivo especial.'
+              : 'El servidor no permite reemplazar archivos de forma segura.'}{' '}
+          Puedes omitir el elemento o cambiarle el nombre.
         </p>
       )}
       <label>
-        Nombre de la copia si eliges Renombrar
+        Nombre en destino si eliges Renombrar
         <input
           value={name}
           disabled={busy}
@@ -317,7 +368,7 @@ function TransferBar({ job, request, dismiss, resolve }) {
     setPending('')
   }
   const value = percentage(info)
-  const direction = job.upload ? 'Subida' : 'Descarga'
+  const { label: direction, activity, Icon: Direction } = operation(job)
   const name = info.name.split('/').pop() || job.dir
   const title = direction + ' · ' + name
   const status = info.failure
@@ -332,9 +383,7 @@ function TransferBar({ job, request, dismiss, resolve }) {
             ? 'En cola'
             : !info.count
               ? 'Preparando…'
-              : job.upload
-                ? 'Subiendo'
-                : 'Descargando'
+              : activity
   const path = info.name.startsWith('/') ? info.name : job.dir
   const toggle = paused ? 'Reanudar' : 'Pausar'
   return (
@@ -344,11 +393,7 @@ function TransferBar({ job, request, dismiss, resolve }) {
       aria-label={title}
     >
       <div className="transfer-head">
-        {job.upload ? (
-          <Upload aria-label="Subida" />
-        ) : (
-          <Download aria-label="Descarga" />
-        )}
+        <Direction aria-label={direction} />
         <strong className="transfer-name" title={path}>
           {name}
         </strong>
@@ -403,7 +448,7 @@ function TransferBar({ job, request, dismiss, resolve }) {
             {info.completed}/{info.count}
           </span>
         )}
-        {info.count > 0 && (
+        {info.count > 0 && job.paste !== 'move' && (
           <span>
             {size(info.bytes)} de {size(info.total)}
           </span>
@@ -473,6 +518,7 @@ export function Files({ id, panel, shown, close, notify }) {
   const { view } = panel
   const disposed = useRef(false),
     opening = useRef(null)
+  const [clipboard, setClipboard] = useState(null)
   const [jobs, setJobs] = useState([])
   const [questions, setQuestions] = useState([])
   const activeQuestion = questions.find((q) => !q.deferred)
@@ -501,6 +547,13 @@ export function Files({ id, panel, shown, close, notify }) {
     pathField = useRef(),
     pending = useRef(false),
     latest = useRef(data.path)
+  const parent = data.path.slice(0, data.path.lastIndexOf('/')) || '/'
+  const remoteDrag = useRemoteDrag(
+    box,
+    data.path,
+    shown && !busy && !naming && !activeQuestion,
+    paste,
+  )
   const entries = data.entries.filter((f) => hidden || !f.name.startsWith('.'))
   const files = visibleItems(data.entries, hidden),
     names = files.map((f) => f.name)
@@ -515,6 +568,7 @@ export function Files({ id, panel, shown, close, notify }) {
     showMenu(null)
   }
   const selectAll = () => {
+    focusFiles()
     select(new Set(all ? [] : names))
     anchor.current = null
   }
@@ -581,7 +635,12 @@ export function Files({ id, panel, shown, close, notify }) {
     if (reset && pathField.current) pathField.current.value = response.path
     if (reset) clear()
   }
-  const open = (path) => run('Leyendo carpeta…', () => read(path))
+  const focusFiles = () => box.current?.focus({ preventScroll: true })
+  const open = (path) =>
+    run('Leyendo carpeta…', async () => {
+      await read(path)
+      if (shown) focusFiles()
+    })
   function nameDialog(item = null) {
     showMenu(null)
     fail('')
@@ -620,15 +679,48 @@ export function Files({ id, panel, shown, close, notify }) {
   }
   const dismiss = (job) =>
     setJobs((current) => current.filter((other) => other !== job))
-  async function transfer(upload, params) {
+  function remember(items, moving) {
+    if (!items.length || items.some(active) || busy) return
+    showMenu(null)
+    fail('')
+    setClipboard({ source: data.path, items, moving })
+    focusFiles()
+  }
+  function paste(clip, dir) {
+    showMenu(null)
+    if (!canPaste(clip, dir))
+      return fail('Elige otra carpeta fuera de la selección.')
+    fail('')
+    focusFiles()
+    transfer(false, { clipboard: clip }, dir)
+  }
+  function shortcut(e, action) {
+    if (
+      busy ||
+      naming ||
+      e.target.closest(
+        'dialog,.transfers,input:not([type=checkbox]),textarea,[contenteditable=true]',
+      )
+    )
+      return
+    if (action === 'paste' ? !clipboard : !count) return
+    e.preventDefault()
+    e.stopPropagation()
+    if (action === 'paste') paste(clipboard, data.path)
+    else if (chosen.some(active))
+      fail('Finaliza la edición para copiar o mover la selección.')
+    else remember(chosen, action === 'cut')
+  }
+  async function transfer(upload, params, dir = data.path) {
     if (disposed.current || pending.current) return
     showMenu(null)
-    const dir = data.path
+    const clip = params.clipboard
     const transferId = String(++nextTransfer)
     const initial = upload
       ? params.paths[0]?.split('/').pop()
-      : params.items[0]?.name
+      : (clip?.items || params.items)[0]?.name
     const job = createTransfer(transferId, upload, dir, initial || '')
+    if (clip) job.paste = clip.moving ? 'move' : 'copy'
     const progress = new Channel()
     const running = transfers.current
     running.add(job)
@@ -652,14 +744,28 @@ export function Files({ id, panel, shown, close, notify }) {
       if (!disposed.current && running.has(job)) show(value)
     }
     try {
-      const result = await request(upload ? 'upload' : 'download', {
-        dir,
-        transferId,
-        progress,
-        ...params,
-      })
+      const result = await request(
+        clip ? 'paste_files' : upload ? 'upload' : 'download',
+        {
+          dir,
+          transferId,
+          progress,
+          ...params,
+        },
+      )
       if (disposed.current) return
-      const name = job.snapshot().name.split('/').pop() || dir
+      if (clip?.moving && result.moved?.length) {
+        setClipboard((current) => afterMove(current, clip.source, result.moved))
+        if (latest.current === clip.source)
+          select(
+            (current) =>
+              new Set([...current].filter((n) => !result.moved.includes(n))),
+          )
+      }
+      const name =
+        clip && result.done > 1
+          ? result.done + ' elementos'
+          : job.snapshot().name.split('/').pop() || dir
       if (result.errors.length) show({ failure: result.errors.join('\n') })
       else {
         dismiss(job)
@@ -668,15 +774,10 @@ export function Files({ id, panel, shown, close, notify }) {
           notify(
             (result.done ? 'Transferencia completada · ' : '') +
               (result.skipped === 1
-                ? '1 archivo omitido'
-                : result.skipped + ' archivos omitidos'),
+                ? '1 elemento omitido'
+                : result.skipped + ' elementos omitidos'),
           )
-        else if (result.done)
-          notify(
-            (upload ? 'Subida completada' : 'Descarga completada') +
-              ' · ' +
-              name,
-          )
+        else if (result.done) notify(operation(job).done + ' · ' + name)
       }
     } catch (e) {
       if (!disposed.current) show({ failure: String(e) })
@@ -686,7 +787,13 @@ export function Files({ id, panel, shown, close, notify }) {
         job.update({ conflict: null })
         setQuestions((current) => current.filter((q) => q.job !== job))
       }
-      if (upload && visible && !disposed.current) refreshDirectory(dir)
+      if ((clip || (upload && visible)) && !disposed.current) {
+        refreshDirectory(
+          clip?.moving && affectsDirectory(clip.source, latest.current)
+            ? clip.source
+            : dir,
+        )
+      }
     }
   }
   const upload = (paths = [], folders = false) =>
@@ -730,6 +837,7 @@ export function Files({ id, panel, shown, close, notify }) {
     })
   function choose(e, f, checkbox = false) {
     if (busy) return
+    focusFiles()
     select(
       selectFiles(names, selection, anchor.current, f.name, {
         range: e.shiftKey,
@@ -738,6 +846,21 @@ export function Files({ id, panel, shown, close, notify }) {
     )
     if (!e.shiftKey) anchor.current = f.name
     showMenu(null)
+  }
+  function showActions(group, x, y) {
+    const one = group.length === 1
+    const dest = one && group[0].dir ? join(group[0].name) : data.path
+    const height = !group.length
+      ? 92
+      : (one ? (group[0].dir ? 232 : 368) : 190) +
+        (clipboard ? 38 : 0) +
+        (group.some(active) ? 46 : 0)
+    showMenu({
+      items: group,
+      dest,
+      x: Math.max(8, Math.min(x - 202, window.innerWidth - 222)),
+      y: Math.max(8, Math.min(y + 3, window.innerHeight - height)),
+    })
   }
   function actions(e, f) {
     e.preventDefault()
@@ -751,21 +874,18 @@ export function Files({ id, panel, shown, close, notify }) {
     const pos = e.currentTarget.getBoundingClientRect()
     const x = e.type === 'contextmenu' ? e.clientX : pos.right
     const y = e.type === 'contextmenu' ? e.clientY : pos.bottom
-    showMenu({
-      items: group,
-      x: Math.max(8, Math.min(x - 202, window.innerWidth - 222)),
-      y: Math.max(
-        8,
-        Math.min(
-          y + 3,
-          window.innerHeight - (group.length === 1 ? (f.dir ? 166 : 318) : 130),
-        ),
-      ),
-    })
+    showActions(group, x, y)
   }
   function key(e) {
     if (busy || naming || e.target.closest('.transfers, dialog')) return
     if (e.target.tagName === 'INPUT' && e.target.type === 'text') return
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+      const action = { c: 'copy', x: 'cut', v: 'paste' }[e.key.toLowerCase()]
+      if (action) {
+        if (!e.repeat) shortcut(e, action)
+        return
+      }
+    }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
       e.preventDefault()
       select(new Set(names))
@@ -877,9 +997,23 @@ export function Files({ id, panel, shown, close, notify }) {
       style={shown ? undefined : { display: 'none' }}
       className={'files ' + (drag ? 'drop' : '')}
       ref={box}
+      tabIndex={-1}
       onKeyDown={key}
+      onCopy={(e) => shortcut(e, 'copy')}
+      onCut={(e) => shortcut(e, 'cut')}
+      onPaste={(e) => shortcut(e, 'paste')}
+      {...remoteDrag.events}
       aria-label="Explorador SFTP"
     >
+      {remoteDrag.drag && (
+        <div
+          className={'remote-drag' + (remoteDrag.drag.dir ? ' ready' : '')}
+          style={{ left: remoteDrag.drag.x, top: remoteDrag.drag.y }}
+        >
+          <FolderInput /> {remoteDrag.drag.dir ? 'Mover aquí' : 'Mover'} ·{' '}
+          {remoteDrag.drag.count}
+        </div>
+      )}
       {shown && !naming && activeQuestion && (
         <ConflictDialog
           key={activeQuestion.conflict.token}
@@ -913,8 +1047,10 @@ export function Files({ id, panel, shown, close, notify }) {
       <div className="line">
         <Icon
           title="Subir un nivel"
+          data-drop-dir={data.path === '/' ? undefined : parent}
+          data-over={remoteDrag.drag?.dir === parent || undefined}
           disabled={!!busy || data.path === '/'}
-          onClick={() => open(join('..'))}
+          onClick={() => open(parent)}
         >
           <ArrowUp />
         </Icon>
@@ -939,6 +1075,20 @@ export function Files({ id, panel, shown, close, notify }) {
           {count ? count + ' de ' + files.length : 'Todos'}
         </label>
         <span className="grow" />
+        <Icon
+          title="Copiar selección ⌘C"
+          disabled={!!busy || !count || chosen.some(active)}
+          onClick={() => remember(chosen, false)}
+        >
+          <Copy />
+        </Icon>
+        <Icon
+          title="Cortar selección ⌘X"
+          disabled={!!busy || !count || chosen.some(active)}
+          onClick={() => remember(chosen, true)}
+        >
+          <Scissors />
+        </Icon>
         <Icon
           title="Renombrar"
           disabled={!!busy || count !== 1 || active(chosen[0])}
@@ -968,6 +1118,47 @@ export function Files({ id, panel, shown, close, notify }) {
           <Trash2 />
         </Icon>
       </div>
+      {clipboard && (
+        <div className="remote-clipboard">
+          <div
+            title={
+              clipboard.source +
+              ' · ' +
+              clipboard.items.map((f) => f.name).join(', ')
+            }
+          >
+            <strong>
+              {clipboard.moving ? 'Mover' : 'Copiar'} ·{' '}
+              {clipboard.items.length === 1
+                ? clipboard.items[0].name
+                : clipboard.items.length + ' elementos'}
+            </strong>
+            <small>{clipboard.source}</small>
+          </div>
+          <button
+            className="paste-here"
+            title={
+              canPaste(clipboard, data.path)
+                ? 'Pegar en ' + data.path + ' (⌘V)'
+                : 'Abre otra carpeta de destino'
+            }
+            disabled={!!busy || !canPaste(clipboard, data.path)}
+            onClick={() => paste(clipboard, data.path)}
+          >
+            <ClipboardPaste /> Pegar aquí
+          </button>
+          <Icon
+            title="Vaciar portapapeles SFTP"
+            onClick={() => {
+              setClipboard(null)
+              showMenu(null)
+              focusFiles()
+            }}
+          >
+            <X />
+          </Icon>
+        </div>
+      )}
       {error && (
         <div className="file-error" role="alert">
           <p>{error}</p>
@@ -978,6 +1169,11 @@ export function Files({ id, panel, shown, close, notify }) {
       )}
       <div
         className="scroll grow listing"
+        onContextMenu={(e) => {
+          if (e.target.closest('.file-row') || !clipboard || busy) return
+          e.preventDefault()
+          showActions([], e.clientX, e.clientY)
+        }}
         onScroll={() => showMenu(null)}
         onClick={(e) => e.target === e.currentTarget && clear()}
       >
@@ -987,7 +1183,19 @@ export function Files({ id, panel, shown, close, notify }) {
           return (
             <div
               key={f.name}
-              className={'file-row ' + (checked ? 'picked' : '')}
+              className={
+                'file-row ' +
+                (checked ? 'picked' : '') +
+                (clipboard?.moving &&
+                data.path === clipboard.source &&
+                clipboard.items.some((i) => i.name === f.name)
+                  ? ' cut'
+                  : '')
+              }
+              data-drop-dir={f.dir && !f.link ? join(f.name) : undefined}
+              data-over={
+                (f.dir && remoteDrag.drag?.dir === join(f.name)) || undefined
+              }
               onContextMenu={(e) => actions(e, f)}
             >
               {!f.link ? (
@@ -1004,6 +1212,11 @@ export function Files({ id, panel, shown, close, notify }) {
               )}
               <button
                 className="file"
+                onPointerDown={(e) => {
+                  const items = checked ? chosen : [f]
+                  if (!f.link && !items.some(active)) remoteDrag.start(e, items)
+                }}
+                onDragStart={(e) => e.preventDefault()}
                 disabled={!!busy || f.link}
                 title={f.link ? 'Enlace simbólico · ' + f.name : f.name}
                 onClick={(e) =>
@@ -1045,11 +1258,40 @@ export function Files({ id, panel, shown, close, notify }) {
           role="menu"
           style={{ top: menu.y, left: menu.x }}
         >
-          <strong title={menu.items[0].name}>
-            {menu.items.length === 1
-              ? menu.items[0].name
-              : menu.items.length + ' seleccionados'}
+          <strong title={menu.items[0]?.name || data.path}>
+            {!menu.items.length
+              ? data.path
+              : menu.items.length === 1
+                ? menu.items[0].name
+                : menu.items.length + ' seleccionados'}
           </strong>
+          {!!menu.items.length && (
+            <>
+              <button
+                disabled={menu.items.some(active)}
+                onClick={() => remember(menu.items, false)}
+              >
+                <Copy /> Copiar <kbd>⌘C</kbd>
+              </button>
+              <button
+                disabled={menu.items.some(active)}
+                onClick={() => remember(menu.items, true)}
+              >
+                <Scissors /> Cortar <kbd>⌘X</kbd>
+              </button>
+            </>
+          )}
+          {clipboard && (
+            <button
+              title={menu.dest}
+              disabled={!canPaste(clipboard, menu.dest)}
+              onClick={() => paste(clipboard, menu.dest)}
+            >
+              <ClipboardPaste />{' '}
+              {menu.dest === data.path ? 'Pegar aquí' : 'Pegar en carpeta'}
+              {menu.dest === data.path && <kbd>⌘V</kbd>}
+            </button>
+          )}
           {menu.items.length === 1 && !menu.items[0].dir && (
             <>
               <button onClick={() => edit(menu.items[0], 'text')}>
@@ -1072,18 +1314,23 @@ export function Files({ id, panel, shown, close, notify }) {
               <TextCursorInput /> Renombrar…
             </button>
           )}
-          <button onClick={() => download(menu.items)}>
-            <Download /> Descargar{menu.items.length > 1 ? ' selección' : ''}…
-          </button>
-          <button
-            className="danger"
-            disabled={menu.items.some(active)}
-            onClick={() => remove(menu.items)}
-          >
-            <Trash2 /> Eliminar del servidor…
-          </button>
+          {!!menu.items.length && (
+            <>
+              <button onClick={() => download(menu.items)}>
+                <Download /> Descargar
+                {menu.items.length > 1 ? ' selección' : ''}…
+              </button>
+              <button
+                className="danger"
+                disabled={menu.items.some(active)}
+                onClick={() => remove(menu.items)}
+              >
+                <Trash2 /> Eliminar del servidor…
+              </button>
+            </>
+          )}
           {menu.items.some(active) && (
-            <small>Finaliza la edición para renombrar o eliminar.</small>
+            <small>Finaliza la edición para modificar la selección.</small>
           )}
         </div>
       )}

@@ -286,9 +286,12 @@ impl Progress {
         tx.send(update).map_err(err)
     }
     pub fn skip(&self, bytes: u64) {
+        self.skip_many(bytes, 1)
+    }
+    pub fn skip_many(&self, bytes: u64, count: usize) {
         let mut m = self.0.lock().unwrap();
         m.update.total = m.update.total.saturating_sub(bytes);
-        m.update.completed += 1;
+        m.update.completed += count;
         m.publish(true);
     }
     pub fn start(&self, tx: Option<Channel<Update>>, total: u64, count: usize) {

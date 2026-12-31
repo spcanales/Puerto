@@ -383,6 +383,7 @@ fn main() {
             files::name_item,
             files::transfer_action,
             conflict::resolve_conflict,
+            files::paste::paste_files,
             files::upload,
             files::download,
             files::delete_files,

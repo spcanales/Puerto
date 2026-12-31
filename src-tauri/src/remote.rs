@@ -167,6 +167,7 @@ impl Drop for Process {
 pub struct Remote {
     client: RawSftpSession,
     atomic: bool,
+    copy_data: bool,
     process: Process,
     pub progress: transfer::Progress,
     pub control: Option<transfer::Control>,
@@ -235,6 +236,7 @@ impl Remote {
         view.check()?;
         Ok(Self {
             client,
+            copy_data: info.extensions.get("copy-data").is_some_and(|v| v == "1"),
             atomic: info.extensions.contains_key("posix-rename@openssh.com"),
             process,
             control: None,
@@ -586,6 +588,159 @@ impl Remote {
         }
         Ok(hash.finalize().into())
     }
+    // Standard SFTP rename is create-only. Only explicitly approved file
+    // replacements use the server's atomic POSIX rename extension.
+    pub async fn publish_remote(&self, from: &str, to: &str, old: Option<Attr>) -> Res<()> {
+        self.checkpoint().await?;
+        let Some(before) = old else {
+            return self
+                .client
+                .rename(from, to)
+                .await
+                .map(|_| ())
+                .map_err(explain);
+        };
+        if !self.atomic || !before.file_type().is_file() {
+            return Err("Este destino no permite un reemplazo seguro.".into());
+        }
+        let now = self.regular(to).await?;
+        if now.mtime != before.mtime || now.size != before.size {
+            return Err("El destino cambió. Se conservó la versión actual.".into());
+        }
+        let mut payload = Vec::new();
+        for s in [from, to] {
+            payload.extend_from_slice(&(s.len() as u32).to_be_bytes());
+            payload.extend_from_slice(s.as_bytes());
+        }
+        self.checkpoint().await?;
+        match self
+            .client
+            .extended("posix-rename@openssh.com", payload)
+            .await
+            .map_err(explain)?
+        {
+            Packet::Status(s) if s.status_code == StatusCode::Ok => Ok(()),
+            Packet::Status(s) => Err(explain(Error::Status(s))),
+            _ => Err("No se confirmó el reemplazo remoto.".into()),
+        }
+    }
+
+    async fn stage(&self, dest: &str) -> Res<(String, String)> {
+        self.checkpoint().await?;
+        let (folder, _) = dest.rsplit_once('/').ok_or("Ruta inválida.")?;
+        let tmp = format!(
+            "{folder}/{}{}.part",
+            self.process.view.staging_prefix,
+            Uuid::new_v4()
+        );
+        let mut attrs = Attr::empty();
+        attrs.permissions = Some(0o600);
+        let h = self
+            .client
+            .open(
+                &tmp,
+                OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::EXCLUDE,
+                attrs,
+            )
+            .await
+            .map_err(explain)?
+            .handle;
+        Ok((tmp, h))
+    }
+
+    async fn copy_blocks(&self, input: &str, output: &str, size: u64) -> Res<()> {
+        let mut offset = 0;
+        let mut direct = self.copy_data;
+        while offset < size {
+            self.checkpoint().await?;
+            let n = if direct {
+                let n = (size - offset).min(1024 * 1024);
+                let mut payload = Vec::new();
+                for (index, handle) in [input, output].into_iter().enumerate() {
+                    payload.extend_from_slice(&(handle.len() as u32).to_be_bytes());
+                    payload.extend_from_slice(handle.as_bytes());
+                    payload.extend_from_slice(&offset.to_be_bytes());
+                    if index == 0 {
+                        payload.extend_from_slice(&n.to_be_bytes());
+                    }
+                }
+                match self.client.extended("copy-data", payload).await {
+                    Ok(Packet::Status(s)) if s.status_code == StatusCode::Ok => n,
+                    Ok(Packet::Status(s)) | Err(Error::Status(s))
+                        if s.status_code == StatusCode::OpUnsupported =>
+                    {
+                        direct = false;
+                        continue;
+                    }
+                    Ok(Packet::Status(s)) => return Err(explain(Error::Status(s))),
+                    Err(e) => return Err(explain(e)),
+                    _ => return Err("El servidor no confirmó la copia.".into()),
+                }
+            } else {
+                // Bound memory and keep SSH responsive even on servers lacking copy-data.
+                let end = (size - offset).min((BLOCK * 12) as u64) + offset;
+                try_join_all((offset..end).step_by(BLOCK).map(|pos| async move {
+                    let data = self.read_block(input, pos, size).await?;
+                    self.checkpoint().await?;
+                    self.client.write(output, pos, data).await.map_err(explain)
+                }))
+                .await?;
+                end - offset
+            };
+            self.progress.advance(n as usize);
+            offset += n;
+        }
+        Ok(())
+    }
+
+    pub async fn copy_remote(
+        &self,
+        source: &str,
+        item: &Entry,
+        dest: &str,
+        old: Option<Attr>,
+    ) -> Res<()> {
+        let attrs = self.regular(source).await?;
+        let (tmp, output) = self.stage(dest).await?;
+        let result = async {
+            let copy = async {
+                let input = self
+                    .client
+                    .open(source, OpenFlags::READ, Attr::empty())
+                    .await
+                    .map_err(explain)?
+                    .handle;
+                let result = self.copy_blocks(&input, &output, item.bytes).await;
+                self.client.close(input).await.map_err(explain)?;
+                result
+            }
+            .await;
+            self.client.close(output).await.map_err(explain)?;
+            copy?;
+            self.check_entry(source, item).await?;
+            let (parent, _) = dest.rsplit_once('/').ok_or("Ruta inválida.")?;
+            self.check_dir(if parent.is_empty() { "/" } else { parent })
+                .await?;
+            if self.regular(&tmp).await?.size != Some(item.bytes) {
+                return Err("La copia remota quedó incompleta.".into());
+            }
+            if let Some(mode) = old.as_ref().unwrap_or(&attrs).permissions {
+                let mut permissions = Attr::empty();
+                permissions.permissions = Some(mode & 0o777);
+                self.client
+                    .setstat(&tmp, permissions)
+                    .await
+                    .map_err(explain)?;
+            }
+            self.publish_remote(&tmp, dest, old).await
+        }
+        .await;
+        if result.is_err() {
+            let _ = self.client.remove(&tmp).await;
+        }
+        result
+    }
+
     pub async fn upload(
         &self,
         local: &Path,
@@ -616,24 +771,7 @@ impl Remote {
                 "El servidor no admite reemplazo seguro por SFTP. Guarda con otro nombre.".into(),
             );
         }
-        let (folder, _) = remote.rsplit_once('/').ok_or("Ruta inválida.")?;
-        let tmp = format!(
-            "{folder}/{}{}.part",
-            self.process.view.staging_prefix,
-            Uuid::new_v4()
-        );
-        let mut attrs = Attr::empty();
-        attrs.permissions = Some(0o600);
-        let h = self
-            .client
-            .open(
-                &tmp,
-                OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::EXCLUDE,
-                attrs,
-            )
-            .await
-            .map_err(explain)?
-            .handle;
+        let (tmp, h) = self.stage(remote).await?;
         let result = async {
             let sent = self.upload_blocks(&h, local).await;
             self.client.close(&h).await.map_err(explain)?;
@@ -647,36 +785,15 @@ impl Remote {
                     return Err(CONFLICT.into());
                 }
             }
-            if let Some(before) = old {
-                let now = self.regular(remote).await?;
-                if now.mtime != before.mtime || now.size != before.size {
-                    return Err(CONFLICT.into());
-                }
+            if let Some(before) = &old {
                 let mut permissions = Attr::empty();
                 permissions.permissions = Some(before.permissions.unwrap_or(0o600) & 0o777);
                 self.client
                     .setstat(&tmp, permissions)
                     .await
                     .map_err(explain)?;
-                let mut payload = Vec::new();
-                for s in [tmp.as_str(), remote] {
-                    payload.extend_from_slice(&(s.len() as u32).to_be_bytes());
-                    payload.extend_from_slice(s.as_bytes())
-                }
-                self.checkpoint().await?;
-                match self
-                    .client
-                    .extended("posix-rename@openssh.com", payload)
-                    .await
-                    .map_err(explain)?
-                {
-                    Packet::Status(s) if s.status_code == StatusCode::Ok => (),
-                    Packet::Status(s) => return Err(explain(Error::Status(s))),
-                    _ => return Err("No se confirmó el reemplazo remoto.".into()),
-                }
-            } else {
-                self.client.rename(&tmp, remote).await.map_err(explain)?;
             }
+            self.publish_remote(&tmp, remote, old).await?;
             Ok(sent)
         }
         .await;
@@ -755,4 +872,41 @@ async fn browser_close_reaps_all_channels() {
         );
         assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn copy_without_server_extension() {
+    let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    fs::create_dir_all(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let mut remote = Remote::local().await;
+    remote.copy_data = false;
+    let bytes: Vec<_> = (0..860_021).map(|i| (i % 191) as u8).collect();
+    let source = dir.join("original");
+    let dest = dir.join("dest");
+    fs::write(&source, &bytes).unwrap();
+    fs::write(&dest, b"old").unwrap();
+    let entry = remote
+        .children(dir.to_str().unwrap())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|e| e.name == "original")
+        .unwrap();
+    let target = dest.to_str().unwrap();
+    let path = source.to_str().unwrap();
+    assert!(remote
+        .copy_remote(path, &entry, target, None)
+        .await
+        .is_err());
+    assert_eq!(fs::read(&dest).unwrap(), b"old");
+    remote
+        .copy_remote(path, &entry, target, remote.attrs(target).await.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(fs::read(&dest).unwrap(), bytes);
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+    fs::remove_dir_all(dir).unwrap();
 }

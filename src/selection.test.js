@@ -1,6 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { selectFiles, visibleItems, hasActiveEdit } from './selection.js'
+import {
+  selectFiles,
+  visibleItems,
+  hasActiveEdit,
+  canPaste,
+  afterMove,
+} from './selection.js'
 test('Selección continua, discontinua y en orden inverso', () => {
   const list = ['a', 'b', 'c', 'd']
   let sel = selectFiles(list, new Set(), null, 'd')
@@ -29,4 +35,32 @@ test('Una edición protege el archivo y su carpeta, sin afectar a nombres simila
     assert.equal(hasActiveEdit(edits, path), true)
   for (const path of ['/doc', '/docs/ene', '/docs/enero/dos'])
     assert.equal(hasActiveEdit(edits, path), false)
+})
+
+test('El destino no puede coincidir con el origen ni quedar dentro de la selección', () => {
+  const clip = {
+    source: '/docs',
+    items: [{ name: 'a', dir: true }, { name: 'b' }],
+  }
+  assert.equal(canPaste(clip, '/docs'), false)
+  assert.equal(canPaste(clip, '/docs/a'), false)
+  assert.equal(canPaste(clip, '/docs/a/sub'), false)
+  assert.equal(canPaste(clip, '/docs/ab'), true)
+  assert.equal(canPaste(clip, '/'), true)
+  assert.equal(
+    canPaste({ source: '/', items: [{ name: 'docs' }] }, '/docs'),
+    false,
+  )
+  assert.equal(canPaste({ source: '/a', items: [{ name: 'a' }] }, '/'), false)
+  assert.equal(canPaste(null, '/docs'), false)
+})
+test('Un corte parcial conserva los elementos omitidos y respeta otro origen', () => {
+  const clip = {
+    source: '/s',
+    items: [{ name: 'a' }, { name: 'b' }],
+    moving: true,
+  }
+  assert.equal(afterMove(clip, '/otro', ['a']), clip)
+  assert.deepEqual(afterMove(clip, '/s', ['a']).items, [{ name: 'b' }])
+  assert.equal(afterMove(clip, '/s', ['a', 'b']), null)
 })
