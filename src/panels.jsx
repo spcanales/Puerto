@@ -15,6 +15,7 @@ import {
   Check,
 } from 'lucide-react'
 import { themes } from './terminal'
+import { UpdatePreferences } from './updates'
 export function Icon({ title, children, ...props }) {
   return (
     <button
@@ -321,9 +322,10 @@ export function Editor({ initial, close, connect, refresh, groups }) {
     </Modal>
   )
 }
-export function Settings({ font, theme, change, close, importFile }) {
+export function Settings({ font, theme, change, close, importFile, updates }) {
   return (
     <Modal title="Preferencias" close={close}>
+      <UpdatePreferences updates={updates} />
       <h3>Colores de la terminal</h3>
       <div className="row">
         {Object.entries(themes).map(([name, t]) => (
@@ -351,7 +353,11 @@ export function Settings({ font, theme, change, close, importFile }) {
           +
         </button>
       </div>
-      <button className="border" onClick={importFile}>
+      <button
+        className="border"
+        onClick={importFile}
+        disabled={updates.phase === 'installing'}
+      >
         <FolderOpen /> Importar conexiones de Electerm
       </button>
       <p>
@@ -388,10 +394,15 @@ export function Settings({ font, theme, change, close, importFile }) {
                 ? 'Mac Intel'
                 : import.meta.env.VITE_PUERTO_ARCH === 'arm64'
                   ? 'Apple Silicon'
-                  : 'macOS'} · by sp001
+                  : 'macOS'}{' '}
+          · by sp001
         </small>
         <span className="grow" />
-        <button className="primary" onClick={close}>
+        <button
+          className="primary"
+          onClick={close}
+          disabled={updates.phase === 'installing'}
+        >
           Listo
         </button>
       </footer>

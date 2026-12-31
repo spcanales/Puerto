@@ -23,6 +23,9 @@ pub struct Edit {
 #[derive(Clone, Default)]
 pub struct Edits(Arc<Mutex<HashMap<String, Edit>>>);
 impl Edits {
+    pub fn busy(&self) -> bool {
+        !self.0.lock().unwrap().is_empty()
+    }
     pub fn end(&self, id: u32) {
         self.0.lock().unwrap().retain(|_, e| e.id != id);
     }
@@ -390,7 +393,9 @@ mod tests {
             status: "watching".into(),
             error: String::new(),
         };
+        assert!(!all.busy());
         all.insert(edit.clone()).unwrap();
+        assert!(all.busy());
         assert!(all.active(1, tmp.to_str().unwrap()));
         assert!(!all.active(1, &path[..path.len() - 1]));
         assert!(!all.active(2, tmp.to_str().unwrap()));

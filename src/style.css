@@ -510,7 +510,9 @@ footer {
   display: block;
   border-radius: 4px;
   padding: 6px;
-  font: 14px Menlo, monospace;
+  font:
+    14px Menlo,
+    monospace;
   margin-bottom: 5px;
 }
 .swatch.chosen {
@@ -633,4 +635,75 @@ form[aria-busy='true'] {
 }
 .pc .new kbd {
   letter-spacing: -0.3px;
+}
+
+.status .update-notice,
+.up-to-date {
+  color: var(--accent);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.status .update-notice {
+  background: #60e5ce16;
+  padding: 0 8px;
+}
+.status .update-notice:hover {
+  background: #60e5ce30;
+}
+.updates {
+  border-bottom: 1px solid #314055;
+}
+.updates ~ h3 {
+  margin: 14px 0 8px;
+}
+.updates ~ .row,
+.updates ~ .line {
+  margin: 8px 0;
+}
+.updates ~ p {
+  margin: 8px 0;
+}
+.updates ~ .keys {
+  row-gap: 7px;
+}
+.updates ~ footer {
+  margin-top: 14px;
+  padding-top: 12px;
+}
+.updates h3,
+.updates .line {
+  margin: 0;
+}
+.updates button {
+  padding: 7px 10px;
+  font-size: 12px;
+}
+.updates .toggle {
+  margin: 10px 0 15px;
+}
+.update-package {
+  background: var(--bg);
+  border: 1px solid #33475c;
+  border-radius: 9px;
+  padding: 12px;
+  margin-bottom: 12px;
+}
+.update-package strong {
+  color: var(--accent);
+}
+.update-package small {
+  display: block;
+  overflow-wrap: anywhere;
+  margin: 5px 0 12px;
+  user-select: text;
+}
+.update-package progress {
+  flex: 1;
+  height: 6px;
+  accent-color: var(--accent);
+}
+.update-error {
+  color: #ffb999;
+  user-select: text;
 }

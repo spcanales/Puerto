@@ -13,6 +13,7 @@ mod lifecycle;
 mod local;
 mod remote;
 mod transfer;
+mod updates;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use lifecycle::Sessions;
 #[cfg(unix)]
@@ -378,6 +379,7 @@ fn main() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Sessions::default())
+        .manage(updates::Updates::default())
         .manage(editing::Edits::default());
     #[cfg(target_os = "macos")]
     let builder = builder.menu(|a| {
@@ -440,6 +442,10 @@ fn main() {
             input,
             stop,
             resize,
+            updates::check_update,
+            updates::download_update,
+            updates::install_update,
+            updates::show_update,
             profiles,
             store,
             credentials::save_host,

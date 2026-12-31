@@ -133,6 +133,9 @@ impl Ticket {
 }
 
 impl Transfers {
+    pub fn busy(&self) -> bool {
+        !self.jobs.lock().unwrap().is_empty()
+    }
     pub fn start(&self, key: String) -> Res<Ticket> {
         let mut jobs = self.jobs.lock().map_err(err)?;
         if jobs.contains_key(&key) {
@@ -699,6 +702,7 @@ mod tests {
         let view = Browser::new("test".into(), "local-fixture".into());
         let ticket = view.transfers.start("one".into()).unwrap();
         view.transfers.action("one", "pause").unwrap();
+        assert!(view.transfers.busy());
         let wait = ticket.control.checkpoint();
         tokio::pin!(wait);
         assert!(tokio::time::timeout(Duration::from_millis(20), &mut wait)

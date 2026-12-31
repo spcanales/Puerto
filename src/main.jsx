@@ -28,6 +28,7 @@ import { supply } from './once'
 import { Shell, live, themes } from './terminal'
 import { Icon, Editor, Settings } from './panels'
 import { Files } from './files'
+import { useUpdates, UpdateNotice } from './updates'
 import { listen } from '@tauri-apps/api/event'
 import { address, empty, fromElecterm } from './profiles'
 import logo from '../puerto.svg'
@@ -43,6 +44,7 @@ const focus = (id) =>
     if (!document.querySelector('.shade, .find')) live.get(id)?.t.focus()
   })
 function App() {
+  const updates = useUpdates()
   const [tabs, setTabs] = useState([
       { id: first.id, panes: [first], active: first.id },
     ]),
@@ -165,6 +167,7 @@ function App() {
     })
   }
   const closeModal = () => {
+    if (updates.phase === 'installing') return
     edit(null)
     prefs(false)
     focus(id)
@@ -565,6 +568,7 @@ function App() {
               </button>
             )}
             <span className="grow" />
+            <UpdateNotice updates={updates} open={() => prefs(true)} />
             <span>{sizes[id]}</span>
             <span className="sep" />
             UTF-8
@@ -588,6 +592,7 @@ function App() {
       )}
       {settings && (
         <Settings
+          updates={updates}
           font={font}
           theme={theme}
           change={change}

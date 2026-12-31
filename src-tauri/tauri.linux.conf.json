@@ -29,6 +29,7 @@
           "libsecret-tools",
           "openssh-client",
           "libglib2.0-bin",
+          "pkexec",
           "fonts-dejavu-core"
         ],
         "recommends": [

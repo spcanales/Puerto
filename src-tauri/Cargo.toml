@@ -1,6 +1,6 @@
 [package]
 name="puerto"
-version="0.12.0"
+version="0.13.0"
 edition="2021"
 authors=["Sergio Parada <40069448+spcanales@users.noreply.github.com>"]
 description="Terminal local y cliente SSH y SFTP"
@@ -20,6 +20,8 @@ russh-sftp="2"
 futures-util="0.3"
 tokio= {version="1",features= ["process", "io-util", "time", "fs", "rt-multi-thread", "macros", "sync"] }
 sha2="0.11"
+semver="1"
+ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
 base64="0.22"
 zeroize="1"
 libc="0.2"
