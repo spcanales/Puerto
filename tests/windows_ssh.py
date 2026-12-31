@@ -1,6 +1,8 @@
 """Check the Windows SSH client against an ephemeral loopback server."""
 import asyncio
 import os
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -23,18 +25,19 @@ async def verify():
             process_factory=shell, kbdint_auth=False,
             sftp_factory=lambda ch: asyncssh.SFTPServer(ch, chroot=str(Path(directory))),
         ) as server:
-            test = await asyncio.create_subprocess_exec(
-                binary, "--ignored", "windows_ssh_sftp", "--nocapture",
+            result = await asyncio.to_thread(
+                subprocess.run, [binary, "--ignored", "windows_ssh_sftp", "--nocapture"],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90,
                 env=dict(os.environ, PUERTO_TEST_PORT=str(listener_port(server)),
                          PUERTO_TEST_PIN=key.get_fingerprint("sha256")),
             )
-            try:
-                return await asyncio.wait_for(test.wait(), 90)
-            finally:
-                if test.returncode is None:
-                    test.kill()
-                await test.wait()
+            sys.stdout.buffer.write(result.stdout)
+            if result.returncode or b"test result: ok. 1 passed" not in result.stdout:
+                raise RuntimeError("SSH/SFTP integration test did not pass")
 
 
 if __name__ == "__main__":
-    raise SystemExit(asyncio.run(verify()))
+    # The deliberately rejected host key resets its connection. Use the socket
+    # selector so closing that connection does not trigger a Proactor callback.
+    with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as loop:
+        loop.run(verify())

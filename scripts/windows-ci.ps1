@@ -30,7 +30,7 @@ function Test-PuertoInstaller {
     $machine = [BitConverter]::ToUInt16($bytes,[BitConverter]::ToInt32($bytes,60)+4)
     $expected = if ($Arch -eq "arm64") {0xaa64} else {0x8664}
     if ($machine -ne $expected) { throw "PE architecture mismatch: $machine" }
-    if ((Get-FileHash $exe).Hash -ne (Get-FileHash "$release/puerto.exe").Hash) { throw "Installer payload mismatch" }
+    python tests/windows_payload.py "$release/puerto.exe" $exe
     if (!(Test-Path "$dir/licenses/Electerm.txt")) { throw 'Missing Electerm license' }
     if (!(Test-Path "$dir/licenses/Windows.txt")) { throw 'Missing Windows license notices' }
     Write-Host "Installed Puerto $version $Arch, machine $machine"
