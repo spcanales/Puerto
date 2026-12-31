@@ -1,0 +1,116 @@
+name: Publicar Puerto
+run-name: Puerto ${{ inputs.tag || github.event.release.tag_name }} · ${{ inputs.mode || 'publicar' }} · ${{ inputs.target || 'all' }}
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Etiqueta del release publicado (ej. v0.12.0)
+        required: true
+        type: string
+      mode:
+        description: Recuperar archivos faltantes o probar sin publicar
+        type: choice
+        options: [recover, test]
+        default: recover
+      target:
+        description: Plataforma o paquete
+        type: choice
+        options: [all, macos-arm64, macos-x86_64, windows-x64, windows-arm64, debian-amd64, debian-arm64, source]
+        default: all
+
+permissions:
+  contents: read
+concurrency:
+  group: puerto-release-${{ inputs.tag || github.event.release.tag_name }}
+  cancel-in-progress: false
+env:
+  TAG: ${{ inputs.tag || github.event.release.tag_name }}
+  TARGET: ${{ inputs.target || 'all' }}
+  MODE: ${{ inputs.mode || 'recover' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      release: ${{ steps.plan.outputs.release }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -p test_release.py -b
+      - id: plan
+        run: python3 scripts/release.py plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_RELEASE: ${{ github.event.release.id }}
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.matrix != ''
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    name: Compilar ${{ matrix.id }}
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: node ../scripts/release-version.mjs
+        working-directory: source
+        env:
+          PACKAGE: ${{ matrix.id }}
+      - if: matrix.os == 'debian'
+        run: bash ../scripts/debian-ci.sh ${{ matrix.arch }}
+        working-directory: source
+      - if: matrix.os == 'windows'
+        run: ../scripts/windows-ci.ps1 ${{ matrix.arch }}
+        working-directory: source
+        shell: pwsh
+      - if: matrix.os == 'macos'
+        run: bash ../scripts/macos-ci.sh ${{ matrix.arch }}
+        working-directory: source
+      - uses: actions/upload-artifact@v7
+        with:
+          name: puerto-${{ matrix.id }}
+          path: source/packages/*
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  publish:
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        if: needs.build.result != 'skipped'
+        with:
+          pattern: puerto-*
+          path: artifacts
+      - run: python3 scripts/release.py publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.plan.outputs.release }}
+          SOURCE_SHA: ${{ needs.plan.outputs.sha }}
+          MATRIX: ${{ needs.plan.outputs.matrix }}
