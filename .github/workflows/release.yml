@@ -81,10 +81,19 @@ jobs:
         run: ../scripts/windows-ci.ps1 ${{ matrix.arch }}
         working-directory: source
         shell: pwsh
-      - if: matrix.os == 'macos'
+      - if: matrix.id == 'macos-x86_64'
         run: bash ../scripts/macos-ci.sh ${{ matrix.arch }} "$MAC_MODE"
         working-directory: source
-      - uses: actions/upload-artifact@v7
+      - id: arm
+        if: matrix.id == 'macos-arm64'
+        run: python3 ../scripts/arm64_build.py "$MAC_MODE"
+        working-directory: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - id: upload
+        name: Guardar paquete ${{ matrix.id }}
+        if: steps.arm.outputs.redundant != 'true'
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.ARM_ARTIFACT || format('puerto-{0}', matrix.id) }}
           path: source/packages/*
@@ -95,6 +104,11 @@ jobs:
   apple:
     needs: plan
     if: needs.plan.outputs.apple != '' && inputs.target != 'macos-arm64-cross'
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      uploaded: ${{ steps.upload.outcome == 'success' }}
     strategy:
       matrix: ${{ fromJSON(needs.plan.outputs.apple) }}
     name: Compilar ${{ matrix.id }}
@@ -128,6 +142,11 @@ jobs:
     if: >-
       !cancelled() && needs.plan.outputs.apple != '' &&
       (inputs.target == 'macos-arm64-cross' || needs.apple_queue.outputs.backup == 'true')
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      uploaded: ${{ steps.upload.outcome == 'success' }}
     strategy:
       matrix: ${{ fromJSON(needs.plan.outputs.apple) }}
     name: Compilar ARM64 desde Intel
@@ -169,7 +188,7 @@ jobs:
 
   publish_apple:
     needs: [plan, apple]
-    if: "!cancelled() && needs.apple.result == 'success'"
+    if: "!cancelled() && needs.apple.result == 'success' && needs.apple.outputs.uploaded == 'true'"
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -179,10 +198,10 @@ jobs:
       ARM_ARTIFACT: puerto-macos-arm64
     steps: *publish_steps
 
-  # Either build can publish first. The release lock and recover mode keep one ZIP.
+  # If both uploads finish together, the release lock and recover mode keep one ZIP.
   publish_apple_backup:
     needs: [plan, apple_backup]
-    if: "!cancelled() && needs.apple_backup.result == 'success'"
+    if: "!cancelled() && needs.apple_backup.result == 'success' && needs.apple_backup.outputs.uploaded == 'true'"
     runs-on: ubuntu-24.04
     permissions:
       contents: write
