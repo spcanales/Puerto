@@ -11,7 +11,7 @@ import time
 
 # ID, runner and asset name. No user-provided runner names or paths.
 PACKAGES = {
-    "macos-arm64": ("macos-15", "Puerto-{}-macOS-arm64.zip"),
+    "macos-arm64": ("macos-26", "Puerto-{}-macOS-arm64.zip"),
     "macos-x86_64": ("macos-15-intel", "Puerto-{}-macOS-x86_64.zip"),
     "windows-x64": ("windows-2025", "Puerto-{}-windows-x64-setup.exe"),
     "windows-arm64": ("windows-11-arm", "Puerto-{}-windows-arm64-setup.exe"),

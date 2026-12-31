@@ -67,6 +67,12 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             jobs(self.names, {}, "not-a-runner", "recover")
 
+    def test_macos_runners_are_native_and_distinct(self):
+        mac = {r["id"]: (r["runner"], r["arch"]) for r in
+               jobs(self.names, {}, "all", "test") if r["os"] == "macos"}
+        self.assertEqual(mac, {"macos-arm64": ("macos-26", "arm64"),
+                               "macos-x86_64": ("macos-15-intel", "x86_64")})
+
     def test_partial_failure_and_resume(self):
         for key in self.names:
             if key != "debian-arm64":
