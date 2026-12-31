@@ -17,7 +17,10 @@ app=src-tauri/target/release/bundle/macos/Puerto.app
 codesign --force --sign - "$app"
 cargo test --manifest-path src-tauri/Cargo.toml --locked --release --features custom-protocol -- --test-threads=1
 "$py" tests/ssh_local.py
-"$py" tests/sftp_local.py
+# Use the current test harness even when recovering an older tag. The
+# compiled application, test binary and SSH fixture all come from that tag.
+cp "$(dirname "$0")/../tests/sftp_local.py" "$tmp/sftp_local.py"
+PYTHONPATH="$PWD/tests" "$py" "$tmp/sftp_local.py"
 version=$(node -p 'require("./package.json").version')
 mkdir -p packages
 archive="packages/Puerto-$version-macOS-$arch.zip"

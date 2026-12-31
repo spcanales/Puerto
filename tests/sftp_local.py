@@ -3,6 +3,7 @@ import asyncio
 import os
 from pathlib import Path
 import tempfile
+import sys
 
 import asyncssh
 from ssh_local import listener_port, runner
@@ -35,8 +36,10 @@ async def verify(binary):
         ) as server:
             port = listener_port(server)
             known.write_bytes(f"[127.0.0.1]:{port} ".encode() + host.export_public_key())
+            # This master only carries SFTP channels. The real terminal test
+            # starts its own interactive SSH process with a dedicated PTY.
             master = await asyncio.create_subprocess_exec(
-                "/usr/bin/ssh", "-F", "/dev/null", "-M", "-S", socket, "-tt",
+                "/usr/bin/ssh", "-F", "/dev/null", "-M", "-S", socket, "-T",
                 "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
                 "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={known}",
                 "-p", str(port), "-i", str(identity), "--", "127.0.0.1",
@@ -54,7 +57,10 @@ async def verify(binary):
                              PUERTO_TEST_KNOWN=str(known)),
                 )
                 try:
-                    return await asyncio.wait_for(test.wait(), 60)
+                    # The eight integration cases run serially on a shared master.
+                    # Keep the individual Rust timeouts and bound the whole suite.
+                    limit = 480 if sys.platform == "darwin" else 60
+                    return await asyncio.wait_for(test.wait(), limit)
                 finally:
                     if test.returncode is None:
                         test.kill()
