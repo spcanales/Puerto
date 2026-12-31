@@ -147,9 +147,11 @@ La etiqueta fija el commit y la versión para todos los paquetes. El flujo ajust
 | Debian 12 | `debian-amd64`, `debian-arm64` | Paquete .deb |
 | Fuentes | `source` | ZIP del proyecto |
 
-El paquete de Apple Silicon se publica de forma independiente de los otros cinco binarios y del ZIP de fuentes. Si GitHub tarda en asignar un Mac ARM64, los demás archivos pueden publicarse mientras tanto. Las dos subidas al mismo release se hacen por turnos. Cada una comprueba los SHA-256 con GitHub y actualiza `SHA256SUMS` con los paquetes ya disponibles. Solo los trabajos de publicación tienen permiso de escritura.
+El paquete de Apple Silicon se publica de forma independiente de los otros cinco binarios y del ZIP de fuentes. Las subidas al mismo release se hacen por turnos. Cada una comprueba los SHA-256 con GitHub y actualiza `SHA256SUMS` con los paquetes ya disponibles. Solo los trabajos de publicación tienen permiso de escritura.
 
-Apple Silicon usa `macos-26`. Si GitHub termina ese trabajo sin asignar un equipo ni ejecutar pasos, el flujo comprueba el historial del intento y usa un Mac Intel para compilar el destino `aarch64-apple-darwin`. En este caso las pruebas de ejecución se hacen en Intel. Se verifican la arquitectura ARM64, la versión, el identificador y la firma de la app extraída del ZIP. Los fallos de compilación o de pruebas del trabajo nativo se mantienen visibles.
+Apple Silicon usa `macos-26`. **Vigilar cola de Apple Silicon** consulta en paralelo el trabajo del intento actual. Si sigue en cola **5 minutos** después de su creación, sin equipo asignado ni pasos ejecutados, solicita un Mac Intel (`macos-15-intel`) para compilar `aarch64-apple-darwin`. El respaldo también se activa si GitHub da por fallida o cancelada la asignación antes de ese plazo. El tiempo de compilación y las pruebas quedan fuera de la espera.
+
+El respaldo ejecuta las pruebas en Intel y verifica la arquitectura ARM64, la versión, el identificador y la firma de la app extraída del ZIP. Si después arranca el Mac ARM64, ambos trabajos guardan artefactos separados. El primero que termina correctamente puede publicar el ZIP sin esperar al otro. Se conserva el primer ZIP publicado y cualquier fallo queda visible en Actions.
 
 Si otro workflow crea el release con [`GITHUB_TOKEN`](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow), inicia **Publicar Puerto** con `workflow_dispatch` después de publicarlo.
 
@@ -157,7 +159,7 @@ Si otro workflow crea el release con [`GITHUB_TOKEN`](https://docs.github.com/en
 
 - Si el fallo es temporal, abre la ejecución en Actions y elige **Re-run jobs → Re-run failed jobs**. Conserva los paquetes correctos. Los artefactos de compilación se guardan en Actions durante 30 días.
 - Si faltan descargas o se interrumpió la publicación, abre [Publicar Puerto](https://github.com/spcanales/Puerto/actions/workflows/release.yml) → **Run workflow**. Elige `main`, escribe el tag exacto del release, selecciona `recover` y deja `all`. También puedes elegir un destino de la tabla. Se compilan solo los paquetes ausentes y se regenera el índice de sumas si hace falta.
-- Si el trabajo de Apple Silicon sigue en cola, puedes ejecutar `recover` con el destino `macos-arm64-cross` desde `main` para compilar el ZIP ARM64 en un Mac Intel sin esperar al intento nativo. Si el ZIP ya se publicó, se conserva. Un intento de recuperación puede completar el release aunque GitHub marque como fallida la asignación original.
+- Para pedir el respaldo de inmediato, ejecuta `recover` con el destino `macos-arm64-cross` desde `main`. Si el ZIP ARM64 ya se publicó, se conserva.
 - Para probar la compilación, elige `test` para generar artefactos sin modificar el release. Si el fallo está en el código de Puerto, publica la corrección con otra etiqueta. La recuperación siempre usa el código del tag original.
 
 Con GitHub CLI, este comando recupera los paquetes pendientes de v0.14.0.

@@ -1,12 +1,13 @@
 import hashlib
 import json
 import os
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from scripts.release import PACKAGES, SUMS, Release, jobs, main, publish, verify_fallback, version
+from scripts.release import PACKAGES, SUMS, Release, jobs, main, publish, version, watch_apple
 
 
 def asset(data):
@@ -33,6 +34,56 @@ class FakeRelease(Release):
             assert file.name == SUMS and "--clobber" in args
         self.remote[file.name] = file.read_bytes()
         self.writes.append(file.name)
+
+
+class AppleQueueTests(unittest.TestCase):
+    env = dict(GITHUB_REPOSITORY="example/puerto", GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2")
+    job = dict(id=7, name="Compilar macos-arm64", status="queued", conclusion=None,
+               created_at="1970-01-01T00:00:00Z", started_at="1970-01-01T00:00:01Z",
+               runner_id=None, runner_name=None, steps=[])
+
+    def watch(self, observations, times):
+        with patch("scripts.release.gh") as api, patch("scripts.release.time.sleep") as sleep, \
+                patch("scripts.release.time.time", side_effect=times):
+            api.side_effect = [json.dumps({"jobs": row}) if isinstance(row, list) else row
+                               for row in observations]
+            result = watch_apple(self.env)
+            for request in api.call_args_list:
+                self.assertEqual(request.args, ("api", "repos/example/puerto/actions/runs/123/attempts/2/jobs"))
+            return result, [c.args[0] for c in sleep.call_args_list]
+
+    def test_wait_from_job_creation_and_recheck_at_five_minutes(self):
+        self.assertEqual(self.watch([[self.job]] * 3, [284, 299, 300]), (True, [15, 1]))
+        self.assertEqual(self.watch([[self.job]], [344]), (True, []))
+
+    def test_assignment_at_deadline_and_long_build_do_not_trigger_backup(self):
+        for change in [dict(runner_id=10), dict(runner_name="GitHub Actions"),
+                       dict(steps=[{"conclusion": "failure"}], status="completed", conclusion="failure"),
+                       dict(status="in_progress"), dict(status="completed", conclusion="success")]:
+            assigned = dict(self.job, **change)
+            self.assertEqual(self.watch([[self.job], [assigned]], [299, 300]), (False, [1]))
+            self.assertEqual(self.watch([[assigned]], [901]), (False, []))
+
+    def test_unscheduled_job_can_fail_before_timeout(self):
+        for reason in ["cancelled", "failure", "timed_out"]:
+            job = dict(self.job, status="completed", conclusion=reason)
+            self.assertEqual(self.watch([[job]], [20]), (True, []))
+
+    def test_missing_job_and_api_errors_are_not_queue_timeouts(self):
+        rows = [[dict(self.job, name="Compilar macos-x86_64")],
+                subprocess.CalledProcessError(1, "gh"), [dict(self.job, runner_id=8)]]
+        self.assertEqual(self.watch(rows, [344]), (False, [5, 10]))
+        with self.assertRaises(RuntimeError):
+            self.watch([[self.job, self.job]], [344])
+
+    def test_github_output(self):
+        with TemporaryDirectory() as temp:
+            output = Path(temp) / "outputs"
+            env = dict(self.env, GITHUB_EVENT_NAME="release", GITHUB_OUTPUT=str(output))
+            with patch.dict(os.environ, env), patch("scripts.release.watch_apple", side_effect=[True, False]):
+                main("watch-apple")
+                main("watch-apple")
+            self.assertEqual(output.read_text().splitlines(), ["backup=true", "backup=false"])
 
 
 class ReleaseTests(unittest.TestCase):
@@ -81,20 +132,17 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(jobs(self.names, assets, "macos-arm64-cross", "recover"))
         self.assertEqual(rows, jobs(self.names, assets, "macos-arm64-cross", "test"))
 
-    def test_fallback_requires_an_unassigned_runner_in_this_attempt(self):
-        env = dict(GITHUB_REPOSITORY="example/puerto", GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2")
-        job = dict(id=7, name="Compilar macos-arm64", conclusion="cancelled",
-                   runner_id=0, runner_name="", steps=[])
-        with patch("scripts.release.gh") as api:
-            api.return_value = json.dumps({"jobs": [job]})
-            verify_fallback(env)
-            api.assert_called_once_with("api", "repos/example/puerto/actions/runs/123/attempts/2/jobs")
-            for change in [dict(runner_id=10), dict(runner_name="GitHub Actions"),
-                           dict(steps=[{"conclusion": "failure"}], conclusion="failure"),
-                           dict(conclusion="success"), dict(conclusion=None), dict(name="otro")]:
-                api.return_value = json.dumps({"jobs": [dict(job, **change)]})
-                with self.assertRaises(RuntimeError):
-                    verify_fallback(env)
+    def test_late_arm64_upload_preserves_the_first_zip_and_checksums(self):
+        key = "macos-arm64"
+        archive = self.root / self.names[key]
+        archive.write_bytes(b"cross")
+        publish(self.release, [key], "recover", self.root)
+        original = self.release.remote.copy()
+        self.release.writes.clear()
+        archive.write_bytes(b"native")
+        publish(self.release, [key], "recover", self.root)
+        self.assertEqual(self.release.remote, original)
+        self.assertFalse(self.release.writes)
 
     def test_publish_before_apple_and_reconcile_on_completion(self):
         for k in self.names:
@@ -210,7 +258,6 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(self.release.writes)
 
     def test_unconfirmed_success_is_not_uploaded_twice(self):
-        import subprocess
         key = "windows-arm64"
         self.make(key)
         def disconnect(*args):

@@ -1,4 +1,5 @@
 """Plan builds from one published tag and reconcile its GitHub release assets."""
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -22,6 +23,7 @@ PACKAGES = {
 SUMS = "SHA256SUMS"
 APPLE = "macos-arm64"
 CROSS = "macos-arm64-cross"
+APPLE_QUEUE_SECONDS = 300
 
 
 def version(tag):
@@ -192,20 +194,46 @@ def matrix(rows):
     return json.dumps({"include": rows}, separators=(",", ":")) if rows else ""
 
 
-def verify_fallback(env):
-    # A hosted job can be cancelled with a started_at timestamp even though
-    # it never acquired a runner. Never hide a failed build, signature or test.
+def watch_apple(env):
+    """Request Intel only while the current attempt has no native runner."""
     path = (f"repos/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"
             f"/attempts/{env['GITHUB_RUN_ATTEMPT']}/jobs")
-    records = json.loads(gh("api", path))["jobs"]
-    primary = [j for j in records if j["name"] == "Compilar macos-arm64"]
-    if len(primary) != 1:
-        raise RuntimeError("No se identificó el trabajo nativo de este intento")
-    job = primary[0]
-    if (job["conclusion"] not in ("cancelled", "failure") or job["runner_id"]
-            or job["runner_name"] or job["steps"]):
-        raise RuntimeError("El trabajo nativo llegó a ejecutarse. Revisa sus pruebas y registros.")
-    print(f"GitHub no asignó un Mac ARM64 al trabajo {job['id']}. Se usará un Mac Intel.")
+    # The monitor can start before GitHub lists its sibling job. A missing record
+    # or a transient API error is not evidence that the runner is unavailable.
+    while True:
+        try:
+            records = json.loads(gh("api", path))["jobs"]
+        except subprocess.CalledProcessError:
+            print("No se pudo consultar la cola. Reintentando…", flush=True)
+            time.sleep(10)
+            continue
+        primary = [j for j in records if j["name"] == f"Compilar {APPLE}"]
+        if not primary:
+            time.sleep(5)
+            continue
+        if len(primary) != 1:
+            raise RuntimeError("Hay más de un trabajo nativo en el mismo intento")
+        job = primary[0]
+        # GitHub can populate started_at while the job is still queued.
+        if (job.get("runner_id") or job.get("runner_name") or job.get("steps")
+                or job["status"] == "in_progress"):
+            print(f"GitHub asignó un Mac ARM64 al trabajo {job['id']}.")
+            return False
+        if job["conclusion"] in ("cancelled", "failure", "timed_out"):
+            print(f"::notice::El trabajo {job['id']} terminó sin equipo. Se activará Intel.")
+            return True
+        if job["status"] == "completed":
+            return False
+        if job["status"] != "queued":
+            time.sleep(5)
+            continue
+        created = datetime.fromisoformat(job["created_at"].replace("Z", "+00:00"))
+        elapsed = time.time() - created.timestamp()
+        if elapsed >= APPLE_QUEUE_SECONDS:
+            print(f"::notice::ARM64 lleva {elapsed:.0f} s en cola sin equipo. Se activará Intel.")
+            return True
+        print(f"ARM64 en cola · {elapsed:.0f}/{APPLE_QUEUE_SECONDS} s", flush=True)
+        time.sleep(min(15, APPLE_QUEUE_SECONDS - elapsed))
 
 
 def main(command):
@@ -226,8 +254,10 @@ def main(command):
             print(f"others={matrix(others)}", file=output)
             print(f"apple={matrix(apple)}", file=output)
         print("Compilar", [row["id"] for row in rows], "desde", release.commit)
-    elif command == "verify-fallback":
-        verify_fallback(env)
+    elif command == "watch-apple":
+        backup = watch_apple(env)
+        with open(env["GITHUB_OUTPUT"], "a") as output:
+            print(f"backup={str(backup).lower()}", file=output)
     elif command == "publish":
         if not env["RELEASE_ID"] or not env["SOURCE_SHA"]:
             raise ValueError("Faltan los identificadores de la planificación")
