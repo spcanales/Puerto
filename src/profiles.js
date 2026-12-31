@@ -1,3 +1,4 @@
+import { linux } from './platform.js'
 import parseBookmarkImport from './electerm/parse-bookmark-import.js'
 export const empty = {
   id: '',
@@ -12,7 +13,9 @@ export const empty = {
 export const address = (p) =>
   p
     ? (p.user ? p.user + '@' : '') + p.host + (p.port ? ':' + p.port : '')
-    : 'Este Mac'
+    : linux
+      ? 'Este equipo'
+      : 'Este Mac'
 export function fromElecterm(json, profiles) {
   const { bookmarks, bookmarkGroups } = parseBookmarkImport(json)
   const known = new Set(profiles.map(address))

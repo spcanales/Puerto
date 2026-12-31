@@ -115,7 +115,12 @@ impl Browser {
         self.check()?;
         #[cfg(test)]
         if self.socket == "local-fixture" {
-            return Remote::start(Command::new("/usr/libexec/sftp-server"), self.clone()).await;
+            let server = if cfg!(target_os = "linux") {
+                "/usr/lib/openssh/sftp-server"
+            } else {
+                "/usr/libexec/sftp-server"
+            };
+            return Remote::start(Command::new(server), self.clone()).await;
         }
         let socket = &self.socket;
         if !Path::new(socket).exists() {

@@ -1,3 +1,4 @@
+import { linux, fileKey } from './platform.js'
 import React, { useState, useRef, useEffect, useSyncExternalStore } from 'react'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import {
@@ -87,7 +88,7 @@ function operation(job) {
         label: 'Descarga',
         activity: 'Descargando',
         done: 'Descarga completada',
-        title: 'Descarga al Mac',
+        title: linux ? 'Descarga al equipo' : 'Descarga al Mac',
         Icon: Download,
       }
 }
@@ -1076,14 +1077,14 @@ export function Files({ id, panel, shown, close, notify }) {
         </label>
         <span className="grow" />
         <Icon
-          title="Copiar selección ⌘C"
+          title={'Copiar selección ' + fileKey + 'C'}
           disabled={!!busy || !count || chosen.some(active)}
           onClick={() => remember(chosen, false)}
         >
           <Copy />
         </Icon>
         <Icon
-          title="Cortar selección ⌘X"
+          title={'Cortar selección ' + fileKey + 'X'}
           disabled={!!busy || !count || chosen.some(active)}
           onClick={() => remember(chosen, true)}
         >
@@ -1139,7 +1140,7 @@ export function Files({ id, panel, shown, close, notify }) {
             className="paste-here"
             title={
               canPaste(clipboard, data.path)
-                ? 'Pegar en ' + data.path + ' (⌘V)'
+                ? 'Pegar en ' + data.path + ' (' + fileKey + 'V)'
                 : 'Abre otra carpeta de destino'
             }
             disabled={!!busy || !canPaste(clipboard, data.path)}
@@ -1271,13 +1272,13 @@ export function Files({ id, panel, shown, close, notify }) {
                 disabled={menu.items.some(active)}
                 onClick={() => remember(menu.items, false)}
               >
-                <Copy /> Copiar <kbd>⌘C</kbd>
+                <Copy /> Copiar <kbd>{fileKey}C</kbd>
               </button>
               <button
                 disabled={menu.items.some(active)}
                 onClick={() => remember(menu.items, true)}
               >
-                <Scissors /> Cortar <kbd>⌘X</kbd>
+                <Scissors /> Cortar <kbd>{fileKey}X</kbd>
               </button>
             </>
           )}
@@ -1289,16 +1290,17 @@ export function Files({ id, panel, shown, close, notify }) {
             >
               <ClipboardPaste />{' '}
               {menu.dest === data.path ? 'Pegar aquí' : 'Pegar en carpeta'}
-              {menu.dest === data.path && <kbd>⌘V</kbd>}
+              {menu.dest === data.path && <kbd>{fileKey}V</kbd>}
             </button>
           )}
           {menu.items.length === 1 && !menu.items[0].dir && (
             <>
               <button onClick={() => edit(menu.items[0], 'text')}>
-                <FileText /> Editar con TextEdit
+                <FileText />{' '}
+                {linux ? 'Editar como texto' : 'Editar con TextEdit'}
               </button>
               <button onClick={() => edit(menu.items[0], 'preview')}>
-                <Eye /> Vista Previa
+                <Eye /> {linux ? 'Aplicación predeterminada' : 'Vista Previa'}
               </button>
               <button onClick={() => edit(menu.items[0], 'choose')}>
                 <AppWindow /> Abrir con…
@@ -1369,7 +1371,11 @@ export function Files({ id, panel, shown, close, notify }) {
                   </Icon>
                 )}
                 <Icon
-                  title="Mostrar copia local en Finder"
+                  title={
+                    linux
+                      ? 'Mostrar carpeta local'
+                      : 'Mostrar copia local en Finder'
+                  }
                   onClick={() => control(e, 'reveal')}
                 >
                   <FolderSearch />
@@ -1433,7 +1439,10 @@ export function Files({ id, panel, shown, close, notify }) {
         </button>
       </div>
       {!jobs.length && (
-        <small>Arrastra archivos o carpetas desde Finder.</small>
+        <small>
+          Arrastra archivos o carpetas desde{' '}
+          {linux ? 'el gestor de archivos' : 'Finder'}.
+        </small>
       )}
       {drag && (
         <div className="drop-target">

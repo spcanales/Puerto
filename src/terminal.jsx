@@ -1,3 +1,4 @@
+import { linux, appShortcut } from './platform.js'
 import { consume } from './once'
 import React, { useEffect, useRef } from 'react'
 import { Terminal } from '@xterm/xterm'
@@ -89,7 +90,28 @@ export function Shell({
         invoke('resize', { id, rows: t.rows, cols: t.cols }).catch(notify)
     }
     t.onResize(dimensions)
-    t.attachCustomKeyEventHandler((e) => !e.metaKey)
+    t.attachCustomKeyEventHandler((e) => {
+      if (!linux) return !e.metaKey
+      if (e.defaultPrevented) return false
+      const key = appShortcut(e)
+      if (key !== 'c' && key !== 'v') return true
+      if (e.type === 'keydown') {
+        e.preventDefault()
+        if (key === 'c') {
+          if (t.hasSelection())
+            invoke('terminal_clipboard', { text: t.getSelection() }).catch(
+              notify,
+            )
+        } else {
+          invoke('terminal_clipboard', { text: null })
+            .then((text) => {
+              if (!gone && ready && text) t.paste(text)
+            })
+            .catch(notify)
+        }
+      }
+      return false
+    })
     const output = new Channel()
     output.onmessage = (chunk) => {
       if (gone) return

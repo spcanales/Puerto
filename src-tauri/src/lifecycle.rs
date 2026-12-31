@@ -114,6 +114,18 @@ impl Sessions {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn session_members(sid: i32) -> Vec<i32> {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return vec![];
+    };
+    entries
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
+        .filter(|&pid| pid > 1 && unsafe { libc::getsid(pid) } == sid)
+        .collect()
+}
+#[cfg(target_os = "macos")]
 fn session_members(sid: i32) -> Vec<i32> {
     // A shell can place each job into a separate process group. Restrict signals
     // to this PTY's private session, including foreground and background jobs.
@@ -176,7 +188,7 @@ mod tests {
         tmp: &std::path::Path,
     ) -> (i32, i32, thread::JoinHandle<u32>) {
         let pair = native_pty_system().openpty(size(80, 25)).unwrap();
-        let mut cmd = CommandBuilder::new("/bin/zsh");
+        let mut cmd = CommandBuilder::new("/bin/sh");
         let root = tmp.join(id.to_string());
         fs::create_dir(&root).unwrap();
         let file = root.join("job");

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import sys
 import asyncssh
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,8 +41,10 @@ def runner():
 
 async def verify():
     binary = ROOT / "src-tauri/target/release/bundle/macos/Puerto.app/Contents/MacOS/puerto"
+    if sys.platform == "linux":
+        binary = ROOT / "src-tauri/target/release/puerto"
     if not binary.is_file():
-        raise SystemExit("Compila primero Puerto.app")
+        raise SystemExit("Compila primero Puerto")
     test_path = runner()
     host = asyncssh.generate_private_key("ssh-ed25519")
     with tempfile.TemporaryDirectory() as workdir:

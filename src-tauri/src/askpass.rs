@@ -73,6 +73,40 @@ impl Broker {
         });
     }
 }
+#[cfg(target_os = "linux")]
+fn is_ssh_child(stream: &UnixStream, ssh: u32) -> bool {
+    // Authenticate the live peer using kernel credentials and the SSH child's parent.
+    let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut peer as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    if rc != 0
+        || len as usize != size_of::<libc::ucred>()
+        || peer.pid <= 0
+        || peer.uid != unsafe { libc::geteuid() }
+    {
+        return false;
+    }
+    let proc = PathBuf::from(format!("/proc/{}", peer.pid));
+    if fs::read_link(proc.join("exe")).ok() != env::current_exe().ok() {
+        return false;
+    }
+    let Ok(status) = fs::read_to_string(proc.join("status")) else {
+        return false;
+    };
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("PPid:")?.trim().parse::<u32>().ok())
+        == Some(ssh)
+}
+#[cfg(target_os = "macos")]
 fn is_ssh_child(stream: &UnixStream, ssh: u32) -> bool {
     let mut peer: libc::pid_t = 0;
     let mut len = size_of::<libc::pid_t>() as libc::socklen_t;
@@ -109,6 +143,7 @@ fn login_prompt(prompt: &str) -> bool {
         .or_else(|| p.strip_prefix('(')?.strip_suffix(") password:"));
     who.is_some_and(|v| v.contains('@') && !v.chars().any(|c| c.is_whitespace() || c.is_control()))
 }
+#[cfg_attr(target_os = "linux", link(name = "bsd"))]
 extern "C" {
     fn readpassphrase(
         prompt: *const libc::c_char,

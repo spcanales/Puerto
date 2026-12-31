@@ -1,3 +1,4 @@
+import { linux, shortcut } from './platform.js'
 import React, { useState, useRef } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { confirm } from '@tauri-apps/plugin-dialog'
@@ -222,7 +223,9 @@ export function Editor({ initial, close, connect, refresh, groups }) {
                 fail('')
               }}
             />
-            Guardar en el Llavero de macOS
+            {linux
+              ? 'Guardar en el llavero del escritorio'
+              : 'Guardar en el Llavero de macOS'}
           </label>
           {clearStored && (
             <p className="warn">
@@ -356,12 +359,17 @@ export function Settings({ font, theme, change, close, importFile }) {
         ].map((label, i) => (
           <div key={label}>
             {label}
-            <kbd>⌘ {['T', 'N', 'D', 'W', 'F', 'B'][i]}</kbd>
+            <kbd>
+              {shortcut}
+              {['T', 'N', 'D', 'W', 'F', 'B'][i]}
+            </kbd>
           </div>
         ))}
       </div>
       <footer>
-        <small>Puerto 0.10.0 · Apple Silicon · by sp001</small>
+        <small>
+          Puerto 0.11.0 · {linux ? 'Linux' : 'Apple Silicon'} · by sp001
+        </small>
         <span className="grow" />
         <button className="primary" onClick={close}>
           Listo

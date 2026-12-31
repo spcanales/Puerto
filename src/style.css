@@ -510,7 +510,7 @@ footer {
   display: block;
   border-radius: 4px;
   padding: 6px;
-  font: 14px Menlo;
+  font: 14px Menlo, monospace;
   margin-bottom: 5px;
 }
 .swatch.chosen {
@@ -618,4 +618,11 @@ footer {
 }
 form[aria-busy='true'] {
   pointer-events: none;
+}
+.linux .traffic:not(.wide) {
+  min-width: 42px;
+}
+.linux kbd {
+  font-size: 10px;
+  white-space: nowrap;
 }

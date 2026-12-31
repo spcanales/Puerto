@@ -1,3 +1,4 @@
+import { linux, shortcut, appShortcut } from './platform.js'
 import React, { useState, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { invoke } from '@tauri-apps/api/core'
@@ -190,8 +191,9 @@ function App() {
         e.preventDefault()
         return
       }
-      if (!e.metaKey || settings || editor) return
-      const k = e.key.toLowerCase()
+      if (settings || editor) return
+      const k = appShortcut(e)
+      if (!k) return
       const run = {
         t: () => add(),
         n: () => edit(empty),
@@ -262,7 +264,10 @@ function App() {
   )
   const groups = Array.from(new Set(filtered.map((p) => p.group))).sort()
   return (
-    <div className="app" style={{ '--term': themes[theme].background }}>
+    <div
+      className={linux ? 'app linux' : 'app'}
+      style={{ '--term': themes[theme].background }}
+    >
       <input
         type="file"
         ref={upload}
@@ -279,7 +284,10 @@ function App() {
           className={'traffic ' + (side ? 'wide' : '')}
           data-tauri-drag-region=""
         >
-          <Icon title="Barra lateral  ⌘B" onClick={() => sidebar(!side)}>
+          <Icon
+            title={'Barra lateral  ' + shortcut + 'B'}
+            onClick={() => sidebar(!side)}
+          >
             <PanelLeft />
           </Icon>
         </div>
@@ -314,18 +322,21 @@ function App() {
             )
           })}
         </div>
-        <Icon title="Nueva terminal local  ⌘T" onClick={() => add()}>
+        <Icon
+          title={'Nueva terminal local  ' + shortcut + 'T'}
+          onClick={() => add()}
+        >
           <Plus />
         </Icon>
         <div className="grow" data-tauri-drag-region="" />
         <Icon
-          title="Buscar en la terminal  ⌘F"
+          title={'Buscar en la terminal  ' + shortcut + 'F'}
           onClick={() => (finder ? hideFind() : find(true))}
         >
           <Search />
         </Icon>
         <Icon
-          title="Dividir panel  ⌘D"
+          title={'Dividir panel  ' + shortcut + 'D'}
           onClick={split}
           disabled={tab.panes.length === 2}
         >
@@ -345,7 +356,7 @@ function App() {
               Puerto
             </div>
             <button className="primary new" onClick={() => edit(empty)}>
-              <Plus /> Nueva conexión <kbd>⌘ N</kbd>
+              <Plus /> Nueva conexión <kbd>{shortcut}N</kbd>
             </button>
             <div className="filter">
               <Search />
@@ -360,12 +371,12 @@ function App() {
               />
             </div>
             <div className="scroll grow">
-              <h4>EN ESTE MAC</h4>
+              <h4>{linux ? 'EN ESTE EQUIPO' : 'EN ESTE MAC'}</h4>
               <button
                 className={'local ' + (!profile ? 'here' : '')}
                 onClick={() => add()}
               >
-                <Monitor /> Terminal local <kbd>⌘ T</kbd>
+                <Monitor /> Terminal local <kbd>{shortcut}T</kbd>
               </button>
               <h4>
                 SERVIDORES <span>{profiles.length}</span>
@@ -428,7 +439,7 @@ function App() {
                 <FileInput /> Importar perfiles
               </button>
               <button onClick={() => prefs(true)}>
-                <Settings2 /> Preferencias <kbd>⌘ ,</kbd>
+                <Settings2 /> Preferencias <kbd>{shortcut},</kbd>
               </button>
             </div>
           </aside>
@@ -531,7 +542,13 @@ function App() {
           </div>
           <div className="status">
             <i className={codes[id] != null ? 'off' : ''} />
-            {codes[id] != null ? 'Finalizada' : profile ? 'SSH' : 'zsh'}
+            {codes[id] != null
+              ? 'Finalizada'
+              : profile
+                ? 'SSH'
+                : linux
+                  ? 'Local'
+                  : 'zsh'}
             <span className="sep" />
             <span className="address">{address(profile)}</span>
             {profile?.tunnel && (
@@ -549,7 +566,10 @@ function App() {
             <span>{sizes[id]}</span>
             <span className="sep" />
             UTF-8
-            <Icon title="Preferencias y atajos  ⌘," onClick={() => prefs(true)}>
+            <Icon
+              title={'Preferencias y atajos  ' + shortcut + ','}
+              onClick={() => prefs(true)}
+            >
               <Command />
             </Icon>
           </div>

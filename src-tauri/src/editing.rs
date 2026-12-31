@@ -3,6 +3,7 @@ use crate::remote::{join, Browser, Hash};
 use sha2::{Digest, Sha256};
 use std::{os::unix::fs::MetadataExt, path::Path, time::Duration};
 use tauri::Emitter;
+#[cfg(target_os = "macos")]
 use tauri_plugin_dialog::DialogExt;
 use tokio::{fs::File, io::AsyncReadExt};
 
@@ -78,6 +79,7 @@ pub fn edit_action(edits: State<Edits>, token: String, action: String) -> Res<()
     }
     Ok(())
 }
+#[cfg(target_os = "macos")]
 fn launch(path: &Path, editor: Option<&Path>) -> Res<()> {
     let mut cmd = std::process::Command::new("/usr/bin/open");
     if let Some(editor) = editor {
@@ -91,7 +93,8 @@ fn launch(path: &Path, editor: Option<&Path>) -> Res<()> {
     }
     Ok(())
 }
-fn editor_path(app: &tauri::AppHandle, choice: &str) -> Res<Option<PathBuf>> {
+#[cfg(target_os = "macos")]
+fn editor_path(app: &tauri::AppHandle, choice: &str, _name: &str) -> Res<Option<PathBuf>> {
     let path = match choice {
         "text" => PathBuf::from("/System/Applications/TextEdit.app"),
         "preview" => PathBuf::from("/System/Applications/Preview.app"),
@@ -115,6 +118,69 @@ fn editor_path(app: &tauri::AppHandle, choice: &str) -> Res<Option<PathBuf>> {
     }
     Ok(Some(path))
 }
+#[cfg(target_os = "linux")]
+fn launch(path: &Path, editor: Option<&Path>) -> Res<()> {
+    use gtk::gio::{self, prelude::*};
+    if let Some(editor) = editor {
+        let app = gio::DesktopAppInfo::from_filename(editor).ok_or("Aplicación no disponible.")?;
+        app.launch(&[gio::File::for_path(path)], None::<&gio::AppLaunchContext>)
+            .map_err(err)
+    } else {
+        let folder = path.parent().ok_or("No se encontró la carpeta local.")?;
+        gio::AppInfo::launch_default_for_uri(
+            &gio::File::for_path(folder).uri(),
+            None::<&gio::AppLaunchContext>,
+        )
+        .map_err(err)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn editor_path(app: &tauri::AppHandle, choice: &str, name: &str) -> Res<Option<PathBuf>> {
+    use gtk::{gio, gio::prelude::*, prelude::*};
+    let (kind, _) = gio::content_type_guess(Some(name), &[]);
+    let kind = if choice == "text" {
+        "text/plain".to_string()
+    } else {
+        kind.to_string()
+    };
+    let desktop = |info: gio::AppInfo| {
+        info.downcast::<gio::DesktopAppInfo>()
+            .ok()
+            .and_then(|a| a.filename())
+    };
+    match choice {
+        "text" | "preview" => gio::AppInfo::default_for_type(&kind, false)
+            .and_then(desktop)
+            .map(Some)
+            .ok_or_else(|| "No hay una aplicación predeterminada. Usa Abrir con…".to_owned()),
+        "choose" => {
+            let win = app
+                .get_webview_window("main")
+                .ok_or("La ventana está cerrada.")?;
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.run_on_main_thread(move || {
+                let parent = win.gtk_window().ok();
+                let dialog = gtk::AppChooserDialog::for_content_type(
+                    parent.as_ref(),
+                    gtk::DialogFlags::MODAL,
+                    &kind,
+                );
+                let result = if dialog.run() == gtk::ResponseType::Ok {
+                    dialog.app_info().and_then(desktop)
+                } else {
+                    None
+                };
+                dialog.close();
+                let _ = tx.send(result);
+            })
+            .map_err(err)?;
+            rx.recv().map_err(err)
+        }
+        _ => Err("Aplicación no admitida.".into()),
+    }
+}
+
 #[tauri::command]
 pub async fn edit_file(
     app: tauri::AppHandle,
@@ -128,7 +194,7 @@ pub async fn edit_file(
 ) -> Res<bool> {
     let path = join(&dir, &name)?;
     let browser = files::browser(&state, id, &view)?;
-    let Some(editor) = editor_path(&app, &editor)? else {
+    let Some(editor) = editor_path(&app, &editor, &name)? else {
         return Ok(false);
     };
     let current = edits

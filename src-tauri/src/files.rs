@@ -296,7 +296,19 @@ fn publish_dir(tmp: &Path, dest: &Path) -> Res<()> {
     let from = CString::new(tmp.as_os_str().as_bytes()).map_err(err)?;
     let to = CString::new(dest.as_os_str().as_bytes()).map_err(err)?;
     // SAFETY: both C strings are NUL-terminated and alive for this call.
-    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } != 0 {
+    #[cfg(target_os = "macos")]
+    let rc = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    #[cfg(target_os = "linux")]
+    let rc = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if rc != 0 {
         return Err(err(std::io::Error::last_os_error()));
     }
     Ok(())

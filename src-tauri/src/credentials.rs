@@ -1,11 +1,13 @@
 use super::*;
 use rusqlite::OptionalExtension;
+#[cfg(target_os = "macos")]
 use security_framework::passwords::{
     delete_generic_password, get_generic_password, set_generic_password,
 };
 use zeroize::Zeroizing;
 
 const SERVICE: &str = "cl.puerto.terminal.ssh";
+#[cfg(target_os = "macos")]
 const NOT_FOUND: i32 = -25300;
 fn account(p: &Profile) -> String {
     format!(
@@ -22,6 +24,7 @@ fn check(secret: &str) -> Res<()> {
     }
     Ok(())
 }
+#[cfg(target_os = "macos")]
 fn read(p: &Profile) -> Res<Option<Zeroizing<Vec<u8>>>> {
     match get_generic_password(SERVICE, &account(p)) {
         Ok(value) => Ok(Some(Zeroizing::new(value))),
@@ -29,6 +32,7 @@ fn read(p: &Profile) -> Res<Option<Zeroizing<Vec<u8>>>> {
         Err(e) => Err(format!("No se pudo acceder al Llavero de macOS. {e}")),
     }
 }
+#[cfg(target_os = "macos")]
 fn forget(p: &Profile) -> Res<()> {
     match delete_generic_password(SERVICE, &account(p)) {
         Ok(()) => Ok(()),
@@ -36,6 +40,62 @@ fn forget(p: &Profile) -> Res<()> {
         Err(e) => Err(format!("No se pudo quitar la contraseña del Llavero. {e}")),
     }
 }
+#[cfg(target_os = "macos")]
+fn save(item: &Profile, value: &[u8]) -> Res<()> {
+    set_generic_password(SERVICE, &account(item), value)
+        .map_err(|e| format!("No se pudo guardar en el Llavero. {e}"))
+}
+
+#[cfg(target_os = "linux")]
+mod desktop {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    // Only the service and account are attributes. Never pass the secret in
+    // arguments, the environment, the database, or diagnostic messages.
+    fn tool(p: &Profile, op: &str, secret: Option<&[u8]>) -> Res<Option<Zeroizing<Vec<u8>>>> {
+        let mut cmd = Command::new("/usr/bin/secret-tool");
+        cmd.arg(op);
+        if secret.is_some() {
+            cmd.arg("--label=Puerto SSH");
+        }
+        let mut child = cmd
+            .args(["service", SERVICE, "account", &account(p)])
+            .stdin(if secret.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(err)?;
+        let write = secret
+            .map(|s| child.stdin.take().unwrap().write_all(s))
+            .transpose();
+        let output = child.wait_with_output().map_err(err)?;
+        let value = Zeroizing::new(output.stdout);
+        write.map_err(err)?;
+        if !output.status.success() {
+            if secret.is_none() && output.status.code() == Some(1) && output.stderr.is_empty() {
+                return Ok(None);
+            }
+            return Err("No se pudo acceder al llavero. Desbloquea el servicio de secretos de tu escritorio o usa la contraseña una sola vez.".into());
+        }
+        Ok((op == "lookup" && !value.is_empty()).then_some(value))
+    }
+    pub(super) fn read(p: &Profile) -> Res<Option<Zeroizing<Vec<u8>>>> {
+        tool(p, "lookup", None)
+    }
+    pub(super) fn forget(p: &Profile) -> Res<()> {
+        tool(p, "clear", None).map(drop)
+    }
+    pub(super) fn save(p: &Profile, v: &[u8]) -> Res<()> {
+        tool(p, "store", Some(v)).map(drop)
+    }
+}
+#[cfg(target_os = "linux")]
+use desktop::{forget, read, save};
 fn lookup(con: &Connection, id: &str) -> Res<Option<Profile>> {
     let row: Option<String> = con
         .query_row("SELECT body FROM profiles WHERE id=?", [id], |row| {
@@ -111,8 +171,7 @@ fn edit(
     if matches!(action, Action::Save) {
         let value = secret.as_deref().ok_or("Falta la contraseña.")?;
         check(value)?;
-        set_generic_password(SERVICE, &account(&item), value.as_bytes())
-            .map_err(|e| format!("No se pudo guardar en el Llavero. {e}"))?;
+        save(&item, value.as_bytes())?;
     }
     if let Some(p) = previous.filter(|_| changed || !item.saved) {
         if let Err(e) = forget(p) {
@@ -173,7 +232,7 @@ mod tests {
         assert!(check("x\ny").is_err())
     }
     #[test]
-    #[ignore = "Utiliza un registro temporal del Llavero de macOS"]
+    #[ignore = "Utiliza un registro temporal del llavero del sistema"]
     fn keychain_round_trip() {
         let mut db = Connection::open_in_memory().unwrap();
         init_db(&db).unwrap();

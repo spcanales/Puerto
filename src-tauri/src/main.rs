@@ -20,11 +20,7 @@ use std::{
     sync::{Arc, Mutex},
     thread,
 };
-use tauri::{
-    ipc::Channel,
-    menu::{Menu, PredefinedMenuItem as Pre, Submenu},
-    Manager, State,
-};
+use tauri::{ipc::Channel, Manager, State};
 use uuid::Uuid;
 type Res<T> = Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
@@ -86,8 +82,6 @@ impl Profile {
             "-o",
             "ControlPersist=no",
             "-o",
-            "UseKeychain=yes",
-            "-o",
             "ServerAliveInterval=30",
             "-o",
             "ConnectTimeout=15",
@@ -96,6 +90,8 @@ impl Profile {
         ]
         .map(String::from)
         .to_vec();
+        #[cfg(target_os = "macos")]
+        args.extend(["-o".into(), "UseKeychain=yes".into()]);
         if let Some(p) = self.port {
             args.extend(["-p".into(), p.to_string()])
         }
@@ -206,7 +202,14 @@ async fn start(
         socket = Some(path);
         c
     } else {
-        let mut c = CommandBuilder::new("/bin/zsh");
+        #[cfg(target_os = "macos")]
+        let shell = PathBuf::from("/bin/zsh");
+        #[cfg(target_os = "linux")]
+        let shell = std::env::var_os("SHELL")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute() && p.is_file())
+            .unwrap_or_else(|| PathBuf::from("/bin/bash"));
+        let mut c = CommandBuilder::new(shell);
         c.arg("-l");
         c
     };
@@ -215,7 +218,14 @@ async fn start(
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERM_PROGRAM", "Puerto");
     if std::env::var_os("LANG").is_none() {
-        cmd.env("LANG", "en_US.UTF-8");
+        cmd.env(
+            "LANG",
+            if cfg!(target_os = "linux") {
+                "C.UTF-8"
+            } else {
+                "en_US.UTF-8"
+            },
+        );
     }
     let mut reader = pair.master.try_clone_reader().map_err(err)?;
     let mut writer = pair.master.take_writer().map_err(err)?;
@@ -305,57 +315,73 @@ async fn identity(app: tauri::AppHandle) -> Option<String> {
 fn init_db(con: &Connection) -> rusqlite::Result<()> {
     con.execute_batch("CREATE TABLE IF NOT EXISTS profiles (id TEXT PRIMARY KEY,name TEXT NOT NULL,body TEXT NOT NULL)")
 }
+// Synchronous Tauri commands run on the GTK main thread.
+#[cfg(target_os = "linux")]
+#[tauri::command]
+fn terminal_clipboard(text: Option<String>) -> Option<String> {
+    let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+    if let Some(s) = text {
+        clipboard.set_text(&s);
+        clipboard.store();
+        None
+    } else {
+        clipboard.wait_for_text().map(|s| s.to_string())
+    }
+}
 fn main() {
     askpass::handle();
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Sessions::default())
-        .manage(editing::Edits::default())
-        .menu(|a| {
-            let app = Submenu::with_items(
-                a,
-                "Puerto",
-                true,
-                &[
-                    &Pre::about(
-                        a,
-                        Some("Acerca de Puerto"),
-                        Some(tauri::menu::AboutMetadata {
-                            credits: Some("by sp001".into()),
-                            ..Default::default()
-                        }),
-                    )?,
-                    &Pre::separator(a)?,
-                    &Pre::hide(a, Some("Ocultar Puerto"))?,
-                    &Pre::quit(a, Some("Salir de Puerto"))?,
-                ],
-            )?;
-            let edit = Submenu::with_items(
-                a,
-                "Edición",
-                true,
-                &[
-                    &Pre::undo(a, Some("Deshacer"))?,
-                    &Pre::redo(a, Some("Rehacer"))?,
-                    &Pre::separator(a)?,
-                    &Pre::cut(a, Some("Cortar"))?,
-                    &Pre::copy(a, Some("Copiar"))?,
-                    &Pre::paste(a, Some("Pegar"))?,
-                    &Pre::select_all(a, Some("Seleccionar todo"))?,
-                ],
-            )?;
-            let window = Submenu::with_items(
-                a,
-                "Ventana",
-                true,
-                &[
-                    &Pre::minimize(a, Some("Minimizar"))?,
-                    &Pre::maximize(a, Some("Ampliar"))?,
-                    &Pre::fullscreen(a, Some("Pantalla completa"))?,
-                ],
-            )?;
-            Menu::with_items(a, &[&app, &edit, &window])
-        })
+        .manage(editing::Edits::default());
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(|a| {
+        use tauri::menu::{Menu, PredefinedMenuItem as Pre, Submenu};
+        let app = Submenu::with_items(
+            a,
+            "Puerto",
+            true,
+            &[
+                &Pre::about(
+                    a,
+                    Some("Acerca de Puerto"),
+                    Some(tauri::menu::AboutMetadata {
+                        credits: Some("by sp001".into()),
+                        ..Default::default()
+                    }),
+                )?,
+                &Pre::separator(a)?,
+                &Pre::hide(a, Some("Ocultar Puerto"))?,
+                &Pre::quit(a, Some("Salir de Puerto"))?,
+            ],
+        )?;
+        let edit = Submenu::with_items(
+            a,
+            "Edición",
+            true,
+            &[
+                &Pre::undo(a, Some("Deshacer"))?,
+                &Pre::redo(a, Some("Rehacer"))?,
+                &Pre::separator(a)?,
+                &Pre::cut(a, Some("Cortar"))?,
+                &Pre::copy(a, Some("Copiar"))?,
+                &Pre::paste(a, Some("Pegar"))?,
+                &Pre::select_all(a, Some("Seleccionar todo"))?,
+            ],
+        )?;
+        let window = Submenu::with_items(
+            a,
+            "Ventana",
+            true,
+            &[
+                &Pre::minimize(a, Some("Minimizar"))?,
+                &Pre::maximize(a, Some("Ampliar"))?,
+                &Pre::fullscreen(a, Some("Pantalla completa"))?,
+            ],
+        )?;
+        Menu::with_items(a, &[&app, &edit, &window])
+    });
+    builder
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             fs::DirBuilder::new()
@@ -377,6 +403,8 @@ fn main() {
             credentials::save_host,
             credentials::remove,
             identity,
+            #[cfg(target_os = "linux")]
+            terminal_clipboard,
             files::open_files,
             files::close_files,
             files::list,
@@ -425,6 +453,10 @@ mod tests {
         let args = p.args("/tmp/test").unwrap();
         assert!(args.contains(&"127.0.0.1:8123:localhost:80".to_owned()));
         assert!(!args.contains(&"-p".to_string()));
+        assert_eq!(
+            args.iter().any(|s| s == "UseKeychain=yes"),
+            cfg!(target_os = "macos")
+        );
         for invalid in ["-option", "bad host", "remote\n", "test;exit"] {
             p.host = invalid.into();
             assert!(p.validate().is_err());

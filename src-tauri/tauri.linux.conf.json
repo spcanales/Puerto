@@ -1,0 +1,45 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Puerto",
+        "width": 1150,
+        "height": 740,
+        "minWidth": 810,
+        "minHeight": 490,
+        "center": true,
+        "backgroundColor": "#111720",
+        "theme": "Dark"
+      }
+    ]
+  },
+  "bundle": {
+    "targets": [
+      "deb"
+    ],
+    "linux": {
+      "deb": {
+        "depends": [
+          "libc6 (>= 2.36)",
+          "libgtk-3-0",
+          "libwebkit2gtk-4.1-0",
+          "libbsd0",
+          "libsqlite3-0",
+          "libsecret-tools",
+          "openssh-client",
+          "libglib2.0-bin",
+          "fonts-dejavu-core"
+        ],
+        "recommends": [
+          "gnome-keyring | org.freedesktop.secrets"
+        ],
+        "section": "net",
+        "priority": "optional",
+        "files": {
+          "/usr/share/doc/puerto/copyright": "../LICENSE"
+        }
+      }
+    }
+  }
+}

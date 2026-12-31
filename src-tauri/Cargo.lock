@@ -2695,10 +2695,11 @@ dependencies = [
 
 [[package]]
 name = "puerto"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
+ "gtk",
  "libc",
  "portable-pty",
  "rusqlite",
