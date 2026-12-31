@@ -1,21 +1,31 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#[cfg(unix)]
 mod askpass;
 mod conflict;
 mod credentials;
 mod editing;
 mod files;
+#[cfg(windows)]
+#[path = "windows/mod.rs"]
 mod lifecycle;
+#[cfg(unix)]
+mod lifecycle;
+mod local;
 mod remote;
 mod transfer;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use lifecycle::{ControlDir, Session, Sessions};
+use lifecycle::Sessions;
+#[cfg(unix)]
+use lifecycle::{ControlDir, Session};
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use std::os::unix::fs::DirBuilderExt;
 use std::{
     collections::HashMap,
     fs,
     io::{Read, Write},
-    os::unix::fs::DirBuilderExt,
     path::PathBuf,
     sync::{Arc, Mutex},
     thread,
@@ -66,12 +76,15 @@ impl Profile {
             }
         }
         if self.key.contains(['\n', '\r', '\0'])
-            || (!self.key.is_empty() && !self.key.starts_with('/') && !self.key.starts_with("~/"))
+            || (!self.key.is_empty()
+                && !std::path::Path::new(&self.key).is_absolute()
+                && !self.key.starts_with("~/"))
         {
             return Err("Elige una ruta de clave válida.".into());
         }
         Ok(())
     }
+    #[cfg(unix)]
     fn args(&self, socket: &str) -> Res<Vec<String>> {
         self.validate()?;
         let mut args = [
@@ -159,6 +172,7 @@ fn size(cols: u16, rows: u16) -> PtySize {
         pixel_height: 0,
     }
 }
+#[cfg(unix)]
 #[tauri::command]
 async fn start(
     db: State<'_, Db>,
@@ -284,18 +298,48 @@ async fn start(
     });
     Ok(())
 }
+#[cfg(windows)]
+#[tauri::command]
+async fn start(
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+    once: Option<String>,
+    state: State<'_, Sessions>,
+    id: u32,
+    profile: Option<Profile>,
+    cols: u16,
+    rows: u16,
+    output: Channel<String>,
+) -> Res<()> {
+    let value = if let Some(p) = &profile {
+        p.validate()?;
+        let con = db.0.lock().map_err(err)?;
+        credentials::for_session(&con, p, once)?
+    } else {
+        None
+    };
+    state
+        .inner()
+        .start(app, id, profile, value, size(cols, rows), output)
+}
 #[tauri::command]
 fn input(state: State<Sessions>, id: u32, data: String) -> Res<()> {
     let map = state.0.lock().map_err(err)?;
     if let Some(s) = map.get(&id) {
-        s.writer.try_send(data.into_bytes()).map_err(err)?
+        #[cfg(unix)]
+        s.writer.try_send(data.into_bytes()).map_err(err)?;
+        #[cfg(windows)]
+        s.write(data)?;
     }
     Ok(())
 }
 #[tauri::command]
 fn resize(state: State<Sessions>, id: u32, cols: u16, rows: u16) -> Res<()> {
     if let Some(s) = state.0.lock().map_err(err)?.get(&id) {
-        s.master.resize(size(cols, rows)).map_err(err)?
+        #[cfg(unix)]
+        s.master.resize(size(cols, rows)).map_err(err)?;
+        #[cfg(windows)]
+        s.resize(size(cols, rows))?;
     }
     Ok(())
 }
@@ -329,6 +373,7 @@ fn terminal_clipboard(text: Option<String>) -> Option<String> {
     }
 }
 fn main() {
+    #[cfg(unix)]
     askpass::handle();
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -384,10 +429,7 @@ fn main() {
     builder
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&dir)?;
+            local::directory().recursive(true).create(&dir)?;
             let con = Connection::open(dir.join("puerto.sqlite3"))?;
             init_db(&con)?;
             app.manage(Db(Mutex::new(con)));
@@ -439,6 +481,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     #[test]
     fn ssh_arguments() {
         let mut p = Profile {

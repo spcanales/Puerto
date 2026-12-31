@@ -108,6 +108,19 @@ fn numbered(path: &Path, i: usize) -> Res<String> {
     })
 }
 
+// Path::with_file_name inserts a backslash on Windows, even on SFTP paths.
+fn replaced(path: &Path, name: &str, upload: bool) -> Res<PathBuf> {
+    if upload {
+        let (dir, _) = path
+            .to_str()
+            .and_then(|s| s.rsplit_once('/'))
+            .ok_or("Ruta remota inválida.")?;
+        Ok(PathBuf::from(format!("{dir}/{name}")))
+    } else {
+        local::valid_name(name)?;
+        Ok(path.with_file_name(name))
+    }
+}
 impl Batch {
     pub fn new(upload: bool, paths: impl Iterator<Item = PathBuf>) -> Self {
         Self {
@@ -136,7 +149,10 @@ impl Batch {
     async fn suggest(&self, remote: &Remote, path: &Path) -> Res<String> {
         for i in 1.. {
             let name = numbered(path, i)?;
-            if self.available(remote, &path.with_file_name(&name)).await? {
+            if self
+                .available(remote, &replaced(path, &name, self.upload)?)
+                .await?
+            {
                 return Ok(name);
             }
         }
@@ -194,7 +210,13 @@ impl Batch {
                         error = Some("Escribe un nombre válido sin barras.".into());
                         continue;
                     }
-                    let dest = path.with_file_name(&name);
+                    let dest = match replaced(path, &name, self.upload) {
+                        Ok(path) => path,
+                        Err(e) => {
+                            error = Some(e);
+                            continue;
+                        }
+                    };
                     if !self.available(remote, &dest).await? {
                         error = Some(format!(
                             "«{name}» ya existe o pertenece al lote. Elige otro nombre."

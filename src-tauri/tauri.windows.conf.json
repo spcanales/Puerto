@@ -1,0 +1,41 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Puerto",
+        "width": 1150,
+        "height": 740,
+        "minWidth": 810,
+        "minHeight": 490,
+        "center": true,
+        "backgroundColor": "#111720",
+        "theme": "Dark"
+      }
+    ]
+  },
+  "bundle": {
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/icon.ico"
+    ],
+    "publisher": "sp001",
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "Spanish",
+          "English"
+        ],
+        "displayLanguageSelector": true,
+        "installerIcon": "icons/icon.ico"
+      },
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      }
+    }
+  }
+}

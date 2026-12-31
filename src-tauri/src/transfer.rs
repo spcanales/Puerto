@@ -3,7 +3,6 @@ use crate::conflict::{Batch, Resolution};
 use crate::remote::{join, leaf, Remote};
 use std::{
     collections::HashSet,
-    os::unix::fs::MetadataExt,
     path::Path,
     time::{Duration, Instant},
 };
@@ -321,7 +320,7 @@ impl Progress {
         let last = m.update.completed == m.update.count;
         m.publish(last);
     }
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn current(&self) -> Update {
         self.0.lock().unwrap().update.clone()
     }
@@ -369,7 +368,7 @@ impl Plan {
                 let meta =
                     fs::symlink_metadata(&path).map_err(|e| format!("{} · {e}", path.display()))?;
                 let directory = meta.is_dir();
-                if !directory && !meta.is_file() {
+                if local::reparse(&meta) || (!directory && !meta.is_file()) {
                     plan.skipped += 1;
                     continue;
                 }
@@ -490,8 +489,7 @@ impl Local {
             .check_dir(if parent.is_empty() { "/" } else { parent })
             .await?;
         let m = fs::symlink_metadata(&self.path).map_err(err)?;
-        if m.ino() != self.meta.ino()
-            || m.dev() != self.meta.dev()
+        if !local::same(&m, &self.meta)
             || m.file_type() != self.meta.file_type()
             || (!self.dir
                 && (m.len() != self.meta.len() || m.modified().ok() != self.meta.modified().ok()))
@@ -531,7 +529,7 @@ impl Local {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::remote::Browser;

@@ -291,6 +291,7 @@ async fn snapshot(remote: &Remote, dir: &str, item: &Entry) -> Res<Vec<Node>> {
 }
 
 // Publish the finished folder in one operation, without replacing even an empty folder.
+#[cfg(unix)]
 fn publish_dir(tmp: &Path, dest: &Path) -> Res<()> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let from = CString::new(tmp.as_os_str().as_bytes()).map_err(err)?;
@@ -312,6 +313,10 @@ fn publish_dir(tmp: &Path, dest: &Path) -> Res<()> {
         return Err(err(std::io::Error::last_os_error()));
     }
     Ok(())
+}
+#[cfg(windows)]
+fn publish_dir(tmp: &Path, dest: &Path) -> Res<()> {
+    local::move_new(tmp, dest)
 }
 fn local_path(node: &Node, root: &Path, dest: &Path) -> Res<PathBuf> {
     Ok(dest.join(Path::new(&node.path()?).strip_prefix(root).map_err(err)?))
@@ -379,14 +384,11 @@ async fn download_dir(
     let root = PathBuf::from(nodes[0].path()?);
     check_parent(dest)?;
     let staging = match local_info(dest)? {
-        Some(info) if info.is_dir() => None,
+        Some(info) if info.is_dir() && !local::reparse(&info) => None,
         Some(_) => return Err("El destino no es una carpeta normal.".into()),
         None => {
             let tmp = dest.with_file_name(format!(".puerto-{}.part", Uuid::new_v4()));
-            fs::DirBuilder::new()
-                .mode(0o700)
-                .create(&tmp)
-                .map_err(err)?;
+            local::directory().create(&tmp).map_err(err)?;
             Some(tmp)
         }
     };
@@ -400,17 +402,17 @@ async fn download_dir(
             }
             remote.checkpoint().await?;
             let path = node.path()?;
+            local::valid_name(&node.entry.name)?;
             let local = local_path(node, &root, base)?;
             if node.entry.dir {
                 remote.progress.begin(&path);
                 check_parent(&local)?;
                 match local_info(&local)? {
-                    Some(info) if info.is_dir() => (),
+                    Some(info) if info.is_dir() && !local::reparse(&info) => (),
                     Some(_) => {
                         return Err(format!("{path} · El destino no es una carpeta normal."))
                     }
-                    None => fs::DirBuilder::new()
-                        .mode(0o700)
+                    None => local::directory()
                         .create(&local)
                         .map_err(|e| format!("{path} · {e}"))?,
                 }
@@ -434,7 +436,7 @@ async fn download_dir(
     result
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 async fn download_into(remote: &Remote, dir: &str, items: &[Entry], dest: &Path) -> Report {
     download_batch(remote, dir, items, &dest.canonicalize().unwrap(), None).await
 }
@@ -454,6 +456,10 @@ async fn download_batch(
         if remote.checkpoint().await.is_err() {
             report.cancelled = true;
             return report;
+        }
+        if let Err(e) = local::valid_name(&item.name) {
+            report.record(&item.name, Err(e));
+            continue;
         }
         let local = dest.join(&item.name);
         match snapshot(remote, dir, item).await {
@@ -530,6 +536,7 @@ pub async fn download(
     }
     for f in &items {
         leaf(&f.name)?;
+        local::valid_name(&f.name)?;
         if f.link {
             return Err("No se descargan enlaces simbólicos.".into());
         }
@@ -665,7 +672,7 @@ pub async fn delete_files(
     Ok(report)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[tokio::test]

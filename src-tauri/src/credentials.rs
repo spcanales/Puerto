@@ -6,10 +6,10 @@ use security_framework::passwords::{
 };
 use zeroize::Zeroizing;
 
-const SERVICE: &str = "cl.puerto.terminal.ssh";
+pub(crate) const SERVICE: &str = "cl.puerto.terminal.ssh";
 #[cfg(target_os = "macos")]
 const NOT_FOUND: i32 = -25300;
-fn account(p: &Profile) -> String {
+pub(crate) fn account(p: &Profile) -> String {
     format!(
         "{}@{}:{} ({})",
         p.user,
@@ -94,6 +94,8 @@ mod desktop {
         tool(p, "store", Some(v)).map(drop)
     }
 }
+#[cfg(windows)]
+use crate::lifecycle::vault::{forget, read, save};
 #[cfg(target_os = "linux")]
 use desktop::{forget, read, save};
 fn lookup(con: &Connection, id: &str) -> Res<Option<Profile>> {

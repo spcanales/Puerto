@@ -1,8 +1,10 @@
-# Puerto 0.11.0
+# Puerto
+
+[![Última versión de Puerto en GitHub](https://img.shields.io/github/v/release/spcanales/Puerto?label=%C3%BAltima%20versi%C3%B3n&color=128073&logo=github)](https://github.com/spcanales/Puerto/releases/latest)
 
 by sp001
 
-Puerto es una terminal para Debian (amd64 y arm64) y macOS (Apple Silicon). Permite abrir sesiones locales y SSH en pestañas, dividir paneles, transferir archivos por SFTP y guardar contraseñas en el llavero del sistema. Usa Rust, Tauri 2, React, xterm.js, SQLite y OpenSSH.
+Puerto es una terminal para Windows (x64 y ARM64), Debian (amd64 y arm64) y macOS (Apple Silicon). Permite abrir sesiones locales y SSH en pestañas, dividir paneles, transferir archivos por SFTP y guardar contraseñas en el llavero del sistema. Usa Rust, Tauri 2, React, xterm.js, SQLite y OpenSSH.
 
 El proyecto toma como base [Electerm](https://github.com/electerm/electerm) y reutiliza sus temas y su importador de marcadores bajo la [licencia MIT de Electerm](licenses/Electerm.txt).
 

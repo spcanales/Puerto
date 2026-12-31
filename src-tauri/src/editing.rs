@@ -1,11 +1,15 @@
 use super::*;
 use crate::remote::{join, Browser, Hash};
+#[cfg(windows)]
+use lifecycle::editor::{editor_path, launch};
 use sha2::{Digest, Sha256};
-use std::{os::unix::fs::MetadataExt, path::Path, time::Duration};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+use std::{path::Path, time::Duration};
 use tauri::Emitter;
 #[cfg(target_os = "macos")]
 use tauri_plugin_dialog::DialogExt;
-use tokio::{fs::File, io::AsyncReadExt};
+use tokio::io::AsyncReadExt;
 
 #[derive(Clone, Serialize)]
 pub struct Edit {
@@ -192,6 +196,7 @@ pub async fn edit_file(
     name: String,
     editor: String,
 ) -> Res<bool> {
+    local::valid_name(&name)?;
     let path = join(&dir, &name)?;
     let browser = files::browser(&state, id, &view)?;
     let Some(editor) = editor_path(&app, &editor, &name)? else {
@@ -226,9 +231,8 @@ pub async fn edit_file(
         .map_err(err)?
         .join("Ediciones")
         .join(&token);
-    fs::DirBuilder::new()
+    local::directory()
         .recursive(true)
-        .mode(0o700)
         .create(&root)
         .map_err(err)?;
     let local = root.join(&name);
@@ -252,7 +256,11 @@ pub async fn edit_file(
     tauri::async_runtime::spawn(watch(Some(app), all, edit, browser, base, initial));
     Ok(true)
 }
+#[cfg(windows)]
+use lifecycle::editor::{stamp, Stamp};
+#[cfg(unix)]
 type Stamp = (u64, u64, i64, i64, i64, i64);
+#[cfg(unix)]
 fn stamp(path: &Path) -> Res<Stamp> {
     let m = fs::symlink_metadata(path)
         .map_err(|_| "No se encuentra la copia local. Vuelve a guardar en la misma ruta.")?;
@@ -269,12 +277,7 @@ fn stamp(path: &Path) -> Res<Stamp> {
     ))
 }
 async fn fingerprint(path: &Path) -> Res<Hash> {
-    let mut file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .await
-        .map_err(err)?;
+    let mut file = local::read_options().open(path).await.map_err(err)?;
     let mut buf = vec![0; 128 * 1024];
     let mut hash = Sha256::new();
     loop {
@@ -364,7 +367,7 @@ async fn watch(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[tokio::test]

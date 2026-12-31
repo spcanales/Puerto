@@ -7,15 +7,12 @@ use russh_sftp::{
     protocol::{FileAttributes as Attr, OpenFlags, Packet, StatusCode},
 };
 use sha2::{Digest, Sha256};
-use std::{
-    path::Path,
-    process::{Child, Command, Stdio},
-};
-use tokio::{
-    fs::File,
-    io::{AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    process::{ChildStdin, ChildStdout},
-};
+use std::path::Path;
+#[cfg(unix)]
+use std::process::{Child, Command, Stdio};
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
+#[cfg(unix)]
+use tokio::process::{ChildStdin, ChildStdout};
 const BLOCK: usize = 32768;
 pub type Hash = [u8; 32];
 pub const CONFLICT: &str =
@@ -34,6 +31,9 @@ pub struct Listing {
     pub entries: Vec<Entry>,
 }
 pub fn leaf(name: &str) -> Res<&str> {
+    if cfg!(windows) && name.contains('\\') {
+        return Err("Nombre incompatible con Windows.".into());
+    }
     if name.is_empty()
         || matches!(name, "." | "..")
         || name.contains('/')
@@ -66,23 +66,33 @@ fn explain(e: Error) -> String {
         other => other.to_string(),
     }
 }
+#[cfg(unix)]
+type Socket = String;
+#[cfg(windows)]
+use lifecycle::Socket;
 #[derive(Clone)]
 pub struct Browser {
     pub token: String,
     pub transfers: transfer::Transfers,
-    socket: String,
+    socket: Socket,
     cancelled: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(unix)]
     children: Arc<Mutex<HashMap<u32, Child>>>,
+    #[cfg(windows)]
+    closed: tokio::sync::watch::Sender<bool>,
     staging_prefix: String,
 }
 impl Browser {
-    pub fn new(token: String, socket: String) -> Self {
+    pub fn new(token: String, socket: Socket) -> Self {
         Self {
             token,
             socket,
             transfers: Default::default(),
             cancelled: Default::default(),
+            #[cfg(unix)]
             children: Default::default(),
+            #[cfg(windows)]
+            closed: tokio::sync::watch::channel(false).0,
             staging_prefix: format!(".puerto-{}-", Uuid::new_v4()),
         }
     }
@@ -98,6 +108,12 @@ impl Browser {
             .store(true, std::sync::atomic::Ordering::Release);
         self.transfers.cancel();
     }
+    #[cfg(windows)]
+    pub fn close(&self) {
+        self.cancel();
+        self.closed.send_replace(true);
+    }
+    #[cfg(unix)]
     pub fn close(&self) {
         self.cancel();
         // Allow an interrupted transfer to unlink its staging file first.
@@ -111,9 +127,33 @@ impl Browser {
             reap(child);
         }
     }
+    #[cfg(windows)]
     pub async fn connect(&self) -> Res<Remote> {
         self.check()?;
-        #[cfg(test)]
+        let mut closed = self.closed.subscribe();
+        let channel = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            self.socket.channel_open_session(),
+        )
+        .await
+        .map_err(|_| "Tiempo de espera SFTP agotado.")?
+        .map_err(err)?;
+        self.check()?;
+        channel.request_subsystem(true, "sftp").await.map_err(err)?;
+        let mut stream = channel.into_stream();
+        let (io, mut bridge) = tokio::io::duplex(256 * 1024);
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = closed.changed()=>{},
+                _ = tokio::io::copy_bidirectional(&mut bridge,&mut stream)=>{}
+            }
+        });
+        Remote::from_io(io, Process { view: self.clone() }).await
+    }
+    #[cfg(unix)]
+    pub async fn connect(&self) -> Res<Remote> {
+        self.check()?;
+        #[cfg(all(test, unix))]
         if self.socket == "local-fixture" {
             let server = if cfg!(target_os = "linux") {
                 "/usr/lib/openssh/sftp-server"
@@ -144,6 +184,7 @@ impl Browser {
         Remote::start(cmd, self.clone()).await
     }
 }
+#[cfg(unix)]
 fn reap(mut child: Child) {
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
@@ -159,8 +200,10 @@ fn reap(mut child: Child) {
 }
 struct Process {
     view: Browser,
+    #[cfg(unix)]
     pid: u32,
 }
+#[cfg(unix)]
 impl Drop for Process {
     fn drop(&mut self) {
         let mut children = self.view.children.lock().unwrap();
@@ -197,14 +240,15 @@ impl Remote {
         }
         Ok(())
     }
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub async fn connect(socket: &str) -> Res<Self> {
         Browser::new("test".into(), socket.into()).connect().await
     }
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub async fn local() -> Self {
         Self::connect("local-fixture").await.unwrap()
     }
+    #[cfg(unix)]
     async fn start(mut cmd: Command, view: Browser) -> Res<Self> {
         let (process, stdout, stdin) = {
             let mut children = view.children.lock().unwrap();
@@ -232,6 +276,13 @@ impl Remote {
             ChildStdout::from_std(stdout).map_err(err)?,
             ChildStdin::from_std(stdin).map_err(err)?,
         );
+        Self::from_io(io, process).await
+    }
+    async fn from_io(
+        io: impl tokio::io::AsyncRead + AsyncWrite + Send + Unpin + 'static,
+        process: Process,
+    ) -> Res<Self> {
+        let view = &process.view;
         let client = RawSftpSession::new(io);
         client.set_timeout(30);
         let info = client
@@ -504,21 +555,15 @@ impl Remote {
         dest: &Path,
         existing: Option<&fs::Metadata>,
     ) -> Res<Hash> {
-        use std::os::unix::fs::MetadataExt;
         self.checkpoint().await?;
         let parent = dest.parent().ok_or("Falta la carpeta de destino.")?;
         let directory = parent.canonicalize().map_err(err)?;
         let tmp = directory.join(format!(".puerto-{}.part", Uuid::new_v4()));
-        let mut file = File::options()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-            .await
-            .map_err(err)?;
+        let mut file = local::create_options().open(&tmp).await.map_err(err)?;
         let result = async {
             let hash = self.copy_to(remote, &mut file).await?;
             file.sync_all().await.map_err(err)?;
+            drop(file);
             self.checkpoint().await?;
             if parent.canonicalize().map_err(err)? != directory {
                 return Err("La carpeta de descarga cambió.".into());
@@ -527,8 +572,7 @@ impl Remote {
             if let Some(before) = existing {
                 let now = target.symlink_metadata().map_err(err)?;
                 if !now.is_file()
-                    || before.dev() != now.dev()
-                    || before.ino() != now.ino()
+                    || !local::same(before, &now)
                     || before.len() != now.len()
                     || before.modified().ok() != now.modified().ok()
                 {
@@ -536,6 +580,9 @@ impl Remote {
                 }
                 tokio::fs::rename(&tmp, &target).await.map_err(err)?
             } else {
+                #[cfg(windows)]
+                local::move_new(&tmp, &target)?;
+                #[cfg(unix)]
                 tokio::fs::hard_link(&tmp, &target).await.map_err(|e| {
                     if e.kind() == std::io::ErrorKind::AlreadyExists {
                         "Ya existe en la carpeta de descarga.".to_string()
@@ -551,14 +598,9 @@ impl Remote {
         result
     }
     async fn upload_blocks(&self, h: &str, local: &Path) -> Res<Hash> {
-        let mut input = File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(local)
-            .await
-            .map_err(err)?;
+        let mut input = local::read_options().open(local).await.map_err(err)?;
         let meta = input.metadata().await.map_err(err)?;
-        if !meta.is_file() {
+        if !meta.is_file() || local::reparse(&meta) {
             return Err("Selecciona un archivo normal.".into());
         }
         let mut offset = 0u64;
@@ -582,10 +624,8 @@ impl Remote {
             self.progress.advance(n);
         }
         let after = tokio::fs::symlink_metadata(local).await.map_err(err)?;
-        use std::os::unix::fs::MetadataExt;
         if offset != meta.len()
-            || meta.dev() != after.dev()
-            || meta.ino() != after.ino()
+            || !local::same(&meta, &after)
             || meta.len() != after.len()
             || meta.modified().ok() != after.modified().ok()
         {
@@ -809,7 +849,7 @@ impl Remote {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[tokio::test]
 #[ignore = "Necesita una sesión SSH local temporal con SFTP"]
 async fn local_ssh_channel() {
@@ -853,7 +893,7 @@ async fn local_ssh_channel() {
     fs::remove_file(local).unwrap();
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[tokio::test]
 async fn browser_close_reaps_all_channels() {
     let view = Browser::new("panel".into(), "local-fixture".into());
@@ -879,7 +919,7 @@ async fn browser_close_reaps_all_channels() {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[tokio::test]
 async fn copy_without_server_extension() {
     let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());

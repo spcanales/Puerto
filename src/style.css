@@ -619,18 +619,18 @@ footer {
 form[aria-busy='true'] {
   pointer-events: none;
 }
-.linux .traffic:not(.wide) {
+.pc .traffic:not(.wide) {
   min-width: 42px;
 }
-.linux kbd {
+.pc kbd {
   font-size: 10px;
   white-space: nowrap;
 }
-.linux .new {
+.pc .new {
   padding-inline: 8px;
   gap: 5px;
   font-size: 12px;
 }
-.linux .new kbd {
+.pc .new kbd {
   letter-spacing: -0.3px;
 }

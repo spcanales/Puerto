@@ -1,4 +1,4 @@
-import { linux, shortcut, appShortcut } from './platform.js'
+import { pc, windows, shortcut, appShortcut } from './platform.js'
 import React, { useState, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { invoke } from '@tauri-apps/api/core'
@@ -265,7 +265,7 @@ function App() {
   const groups = Array.from(new Set(filtered.map((p) => p.group))).sort()
   return (
     <div
-      className={linux ? 'app linux' : 'app'}
+      className={pc ? 'app pc' : 'app'}
       style={{ '--term': themes[theme].background }}
     >
       <input
@@ -371,7 +371,7 @@ function App() {
               />
             </div>
             <div className="scroll grow">
-              <h4>{linux ? 'EN ESTE EQUIPO' : 'EN ESTE MAC'}</h4>
+              <h4>{pc ? 'EN ESTE EQUIPO' : 'EN ESTE MAC'}</h4>
               <button
                 className={'local ' + (!profile ? 'here' : '')}
                 onClick={() => add()}
@@ -546,9 +546,11 @@ function App() {
               ? 'Finalizada'
               : profile
                 ? 'SSH'
-                : linux
-                  ? 'Local'
-                  : 'zsh'}
+                : windows
+                  ? 'PowerShell'
+                  : pc
+                    ? 'Local'
+                    : 'zsh'}
             <span className="sep" />
             <span className="address">{address(profile)}</span>
             {profile?.tunnel && (

@@ -1,4 +1,4 @@
-import { linux, appShortcut } from './platform.js'
+import { pc, windows, appShortcut } from './platform.js'
 import { consume } from './once'
 import React, { useEffect, useRef } from 'react'
 import { Terminal } from '@xterm/xterm'
@@ -91,7 +91,7 @@ export function Shell({
     }
     t.onResize(dimensions)
     t.attachCustomKeyEventHandler((e) => {
-      if (!linux) return !e.metaKey
+      if (!pc) return !e.metaKey
       if (e.defaultPrevented) return false
       const key = appShortcut(e)
       if (key !== 'c' && key !== 'v') return true
@@ -99,11 +99,15 @@ export function Shell({
         e.preventDefault()
         if (key === 'c') {
           if (t.hasSelection())
-            invoke('terminal_clipboard', { text: t.getSelection() }).catch(
-              notify,
-            )
+            (windows
+              ? navigator.clipboard.writeText(t.getSelection())
+              : invoke('terminal_clipboard', { text: t.getSelection() })
+            ).catch(notify)
         } else {
-          invoke('terminal_clipboard', { text: null })
+          ;(windows
+            ? navigator.clipboard.readText()
+            : invoke('terminal_clipboard', { text: null })
+          )
             .then((text) => {
               if (!gone && ready && text) t.paste(text)
             })

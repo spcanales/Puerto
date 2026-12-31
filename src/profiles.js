@@ -1,4 +1,4 @@
-import { linux } from './platform.js'
+import { pc } from './platform.js'
 import parseBookmarkImport from './electerm/parse-bookmark-import.js'
 export const empty = {
   id: '',
@@ -13,7 +13,7 @@ export const empty = {
 export const address = (p) =>
   p
     ? (p.user ? p.user + '@' : '') + p.host + (p.port ? ':' + p.port : '')
-    : linux
+    : pc
       ? 'Este equipo'
       : 'Este Mac'
 export function fromElecterm(json, profiles) {

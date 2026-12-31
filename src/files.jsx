@@ -1,4 +1,4 @@
-import { linux, fileKey } from './platform.js'
+import { pc, windows, fileKey } from './platform.js'
 import React, { useState, useRef, useEffect, useSyncExternalStore } from 'react'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import {
@@ -88,7 +88,7 @@ function operation(job) {
         label: 'Descarga',
         activity: 'Descargando',
         done: 'Descarga completada',
-        title: linux ? 'Descarga al equipo' : 'Descarga al Mac',
+        title: pc ? 'Descarga al equipo' : 'Descarga al Mac',
         Icon: Download,
       }
 }
@@ -201,7 +201,7 @@ function ConflictDialog({ job, conflict, request, defer }) {
   const [error, fail] = useState(conflict.error)
   const { path, existing, incoming, replaceable, token } = conflict
   const { title, Icon: Direction } = operation(job)
-  const original = path.split('/').pop()
+  const original = path.split(/[\\/]/).pop()
   const valid =
     name.trim() &&
     name !== original &&
@@ -370,7 +370,7 @@ function TransferBar({ job, request, dismiss, resolve }) {
   }
   const value = percentage(info)
   const { label: direction, activity, Icon: Direction } = operation(job)
-  const name = info.name.split('/').pop() || job.dir
+  const name = info.name.split(/[\\/]/).pop() || job.dir
   const title = direction + ' · ' + name
   const status = info.failure
     ? 'Con errores'
@@ -385,7 +385,7 @@ function TransferBar({ job, request, dismiss, resolve }) {
             : !info.count
               ? 'Preparando…'
               : activity
-  const path = info.name.startsWith('/') ? info.name : job.dir
+  const path = /^(?:[A-Za-z]:)?[\\/]/.test(info.name) ? info.name : job.dir
   const toggle = paused ? 'Reanudar' : 'Pausar'
   return (
     <section
@@ -718,7 +718,7 @@ export function Files({ id, panel, shown, close, notify }) {
     const clip = params.clipboard
     const transferId = String(++nextTransfer)
     const initial = upload
-      ? params.paths[0]?.split('/').pop()
+      ? params.paths[0]?.split(/[\\/]/).pop()
       : (clip?.items || params.items)[0]?.name
     const job = createTransfer(transferId, upload, dir, initial || '')
     if (clip) job.paste = clip.moving ? 'move' : 'copy'
@@ -766,7 +766,7 @@ export function Files({ id, panel, shown, close, notify }) {
       const name =
         clip && result.done > 1
           ? result.done + ' elementos'
-          : job.snapshot().name.split('/').pop() || dir
+          : job.snapshot().name.split(/[\\/]/).pop() || dir
       if (result.errors.length) show({ failure: result.errors.join('\n') })
       else {
         dismiss(job)
@@ -823,7 +823,7 @@ export function Files({ id, panel, shown, close, notify }) {
         action === 'stop' &&
         !(await confirm(
           '¿Dejar de subir los cambios de «' +
-            e.path.split('/').pop() +
+            e.path.split(/[\\/]/).pop() +
             '»? La copia local se conservará en la caché de Puerto.',
           {
             title: 'Finalizar edición',
@@ -1297,10 +1297,14 @@ export function Files({ id, panel, shown, close, notify }) {
             <>
               <button onClick={() => edit(menu.items[0], 'text')}>
                 <FileText />{' '}
-                {linux ? 'Editar como texto' : 'Editar con TextEdit'}
+                {windows
+                  ? 'Editar con Bloc de notas'
+                  : pc
+                    ? 'Editar como texto'
+                    : 'Editar con TextEdit'}
               </button>
               <button onClick={() => edit(menu.items[0], 'preview')}>
-                <Eye /> {linux ? 'Aplicación predeterminada' : 'Vista Previa'}
+                <Eye /> {pc ? 'Aplicación predeterminada' : 'Vista Previa'}
               </button>
               <button onClick={() => edit(menu.items[0], 'choose')}>
                 <AppWindow /> Abrir con…
@@ -1357,7 +1361,7 @@ export function Files({ id, panel, shown, close, notify }) {
                   <Pencil />
                 )}
                 <section title={e.path}>
-                  <strong>{e.path.split('/').pop()}</strong>
+                  <strong>{e.path.split(/[\\/]/).pop()}</strong>
                   <small className={e.error ? 'error' : ''}>
                     {status[e.status]}
                   </small>
@@ -1372,7 +1376,7 @@ export function Files({ id, panel, shown, close, notify }) {
                 )}
                 <Icon
                   title={
-                    linux
+                    pc
                       ? 'Mostrar carpeta local'
                       : 'Mostrar copia local en Finder'
                   }
@@ -1441,7 +1445,7 @@ export function Files({ id, panel, shown, close, notify }) {
       {!jobs.length && (
         <small>
           Arrastra archivos o carpetas desde{' '}
-          {linux ? 'el gestor de archivos' : 'Finder'}.
+          {pc ? 'el gestor de archivos' : 'Finder'}.
         </small>
       )}
       {drag && (

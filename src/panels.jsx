@@ -1,4 +1,4 @@
-import { linux, shortcut } from './platform.js'
+import { linux, windows, shortcut } from './platform.js'
 import React, { useState, useRef } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { confirm } from '@tauri-apps/plugin-dialog'
@@ -90,7 +90,7 @@ export function Editor({ initial, close, connect, refresh, groups }) {
     const openNow = e.nativeEvent.submitter?.value !== 'save'
     const value = secret.current.value
     if (!openNow && value && !remember) {
-      fail('Activa el Llavero o elige Guardar y conectar para usarla una vez.')
+      fail('Activa el guardado o elige Guardar y conectar para usarla una vez.')
       return
     }
     const action = value && remember ? 'save' : clearStored ? 'forget' : 'keep'
@@ -117,9 +117,7 @@ export function Editor({ initial, close, connect, refresh, groups }) {
         '¿Eliminar «' +
           p.name +
           '»' +
-          (initial.saved
-            ? ' y su contraseña del Llavero'
-            : ' de tus conexiones') +
+          (initial.saved ? ' y su contraseña guardada' : ' de tus conexiones') +
           '?',
         {
           title: 'Puerto',
@@ -156,23 +154,33 @@ export function Editor({ initial, close, connect, refresh, groups }) {
           </datalist>
         </div>
         <div className="row">
-          {field('host', 'Host o alias SSH', 'servidor.ejemplo.com', {
-            required: true,
-            autoFocus: true,
-          })}
+          {field(
+            'host',
+            windows ? 'Servidor SSH' : 'Host o alias SSH',
+            'servidor.ejemplo.com',
+            {
+              required: true,
+              autoFocus: true,
+            },
+          )}
           <div style={{ width: 105 }}>
             {field('port', 'Puerto', 'Auto', tcp)}
           </div>
         </div>
         <div className="row">
           {field('user', 'Usuario', 'Por defecto')}
-          {field('key', 'Clave privada', 'Agente SSH o llavero', {
-            readOnly: true,
-            onClick: async () => {
-              const k = await invoke('identity')
-              if (k) update('key', k)
+          {field(
+            'key',
+            'Clave privada',
+            windows ? 'Agente SSH de Windows' : 'Agente SSH o llavero',
+            {
+              readOnly: true,
+              onClick: async () => {
+                const k = await invoke('identity')
+                if (k) update('key', k)
+              },
             },
-          })}
+          )}
           <Icon
             title={p.key ? 'Quitar clave' : 'Elegir clave'}
             onClick={async () => {
@@ -223,14 +231,16 @@ export function Editor({ initial, close, connect, refresh, groups }) {
                 fail('')
               }}
             />
-            {linux
-              ? 'Guardar en el llavero del escritorio'
-              : 'Guardar en el Llavero de macOS'}
+            {windows
+              ? 'Guardar en el Administrador de credenciales de Windows'
+              : linux
+                ? 'Guardar en el llavero del escritorio'
+                : 'Guardar en el Llavero de macOS'}
           </label>
           {clearStored && (
             <p className="warn">
               {changed ? 'Cambiaste el destino. ' : ''}Al guardar se quitará la
-              contraseña anterior del Llavero.
+              contraseña guardada anteriormente.
             </p>
           )}
           {typed && !remember && <p>Se usará solo en esta conexión.</p>}
@@ -368,7 +378,8 @@ export function Settings({ font, theme, change, close, importFile }) {
       </div>
       <footer>
         <small>
-          Puerto 0.11.0 · {linux ? 'Linux' : 'Apple Silicon'} · by sp001
+          Puerto 0.12.0 ·{' '}
+          {windows ? 'Windows' : linux ? 'Linux' : 'Apple Silicon'} · by sp001
         </small>
         <span className="grow" />
         <button className="primary" onClick={close}>

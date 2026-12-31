@@ -235,7 +235,7 @@ async fn copy_tree(remote: &Remote, nodes: &[Node], dest: &str) -> Res<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
