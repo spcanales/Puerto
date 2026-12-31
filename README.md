@@ -12,6 +12,10 @@ El proyecto toma como base [Electerm](https://github.com/electerm/electerm) y re
 
 *Con ⌘D puedes consultar los servicios y ejecutar pruebas en paralelo. Las capturas usan perfiles y datos de ejemplo.*
 
+[Descargar la última versión para macOS, Windows y Debian](https://github.com/spcanales/Puerto/releases/latest) · [Publicar o recuperar una versión](#publicar-una-versión)
+
+Los enlaces directos de las instrucciones siguientes corresponden a v0.12.0.
+
 ## Instalación en Windows
 
 En **Configuración → Sistema → Acerca de**, busca **Tipo de sistema** y descarga el instalador correspondiente.
@@ -118,6 +122,34 @@ Importar perfiles acepta un JSON de marcadores de Electerm sin cifrar. Se conser
 
 En Windows, los perfiles están en `%APPDATA%\cl.puerto.terminal\puerto.sqlite3` y las huellas de los servidores en la subcarpeta `hosts`. En Linux, los perfiles están en `$XDG_DATA_HOME/cl.puerto.terminal/puerto.sqlite3` (por defecto, bajo `~/.local/share`). En macOS se guardan en `~/Library/Application Support/cl.puerto.terminal/puerto.sqlite3`. La base local contiene metadatos y rutas de claves en claro. OpenSSH usa el agente y las frases de paso disponibles en el llavero de macOS. El historial lo gestiona cada shell. Cerrar una pestaña termina sus sesiones sin pedir confirmación.
 
+## Publicar una versión
+
+En [GitHub Releases](https://github.com/spcanales/Puerto/releases/new), elige el commit de `main`, crea una etiqueta como `v0.13.0` y publica el release. [Publicar Puerto](https://github.com/spcanales/Puerto/actions/workflows/release.yml) se inicia con [`release.published`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release), también para una versión preliminar. Crear solo el tag o guardar un borrador deja el flujo en espera.
+
+La etiqueta fija el commit y la versión para todos los paquetes. El flujo ajusta los manifiestos de Rust, Tauri y npm en una copia de compilación. Mantiene intactos la etiqueta y el árbol de trabajo de `main`. El ZIP de fuentes incluye esos manifiestos ajustados.
+
+| Sistema | Destinos de Actions | Archivo |
+| --- | --- | --- |
+| macOS | `macos-arm64`, `macos-x86_64` | ZIP con Puerto.app y firma ad hoc |
+| Windows | `windows-x64`, `windows-arm64` | Instalador NSIS .exe |
+| Debian 12 | `debian-amd64`, `debian-arm64` | Paquete .deb |
+| Fuentes | `source` | ZIP del proyecto |
+
+Cada arquitectura se compila y prueba por separado. Al terminar, el flujo adjunta los paquetes disponibles al mismo release, comprueba su SHA-256 con GitHub y actualiza `SHA256SUMS`. Solo la etapa de publicación tiene permiso de escritura. Si otro workflow crea el release con [`GITHUB_TOKEN`](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow), inicia **Publicar Puerto** con `workflow_dispatch` después de publicarlo.
+
+### Recuperar una publicación
+
+- Si el fallo es temporal, abre la ejecución en Actions y elige **Re-run jobs → Re-run failed jobs**. Conserva los paquetes correctos. Los artefactos de compilación se guardan en Actions durante 30 días.
+- Si faltan descargas o se interrumpió la publicación, abre [Publicar Puerto](https://github.com/spcanales/Puerto/actions/workflows/release.yml) → **Run workflow**. Elige `main`, escribe el tag exacto del release, selecciona `recover` y deja `all`. También puedes elegir un destino de la tabla. Se compilan solo los paquetes ausentes y se regenera el índice de sumas si hace falta.
+- Para probar la compilación, elige `test` para generar artefactos sin modificar el release. Si el fallo está en el código de Puerto, publica la corrección con otra etiqueta. La recuperación siempre usa el código del tag original.
+
+Con GitHub CLI, este comando recupera los paquetes pendientes de v0.12.0.
+
+```sh
+gh workflow run release.yml --repo spcanales/Puerto --ref main \
+  -f tag=v0.12.0 -f mode=recover -f target=all
+```
+
 ## Compilación local
 
 ### Windows
@@ -157,7 +189,7 @@ codesign --force --sign - src-tauri/target/release/bundle/macos/Puerto.app
 codesign --verify --deep --strict src-tauri/target/release/bundle/macos/Puerto.app
 ```
 
-Al empaquetar v0.12.0 para Intel, sustituye el texto `Apple Silicon` por `Mac Intel` en `src/panels.jsx` antes de compilar la interfaz. Solo cambia la etiqueta de Preferencias.
+El flujo de macOS ajusta la etiqueta de Preferencias con `VITE_PUERTO_ARCH` según la arquitectura del equipo de compilación.
 
 El paquete tiene firma local ad hoc. Para desarrollo usa `npm run tauri -- dev`.
 

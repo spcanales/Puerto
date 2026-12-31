@@ -1,11 +1,12 @@
 import hashlib
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from scripts.release import PACKAGES, SUMS, Release, jobs, publish, version
+from scripts.release import PACKAGES, SUMS, Release, jobs, main, publish, version
 
 
 def asset(data):
@@ -92,6 +93,32 @@ class ReleaseTests(unittest.TestCase):
         self.make("windows-x64")
         publish(self.release, ["windows-x64"], "test", self.root)
         self.assertFalse(self.release.writes)
+
+    def test_release_event_then_retry(self):
+        outputs = self.root / "outputs"
+        env = dict(GITHUB_EVENT_NAME="release", GITHUB_REPOSITORY="example/puerto",
+                   EVENT_RELEASE="10", GITHUB_SHA="abc", TAG="v1.2.3",
+                   GITHUB_OUTPUT=str(outputs), MODE="recover", TARGET="all")
+        with patch.dict(os.environ, env), patch.object(Release, "api", self.release.api):
+            main("plan")
+            values = dict(line.split("=", 1) for line in outputs.read_text().splitlines())
+            rows = json.loads(values["matrix"])["include"]
+            self.assertEqual(len(rows), 7)
+            self.assertEqual(values["sha"], env["GITHUB_SHA"])
+            self.assertEqual(values["release"], env["EVENT_RELEASE"])
+            for row in rows:
+                self.make(row["id"])
+            os.environ.update(SOURCE_SHA=values["sha"], RELEASE_ID=values["release"],
+                              MATRIX=values["matrix"])
+            with patch("scripts.release.publish", side_effect=lambda r, keys, mode:
+                       publish(r, keys, mode, self.root)):
+                main("publish")
+                main("publish")
+            self.assertEqual(len(self.release.writes), 8)
+            self.assertEqual(self.release.writes[-1], SUMS)
+            os.environ["GITHUB_SHA"] = "changed"
+            with self.assertRaisesRegex(ValueError, "etiqueta"):
+                main("plan")
 
     def test_changed_tag_or_release(self):
         self.release.commit = "different"
