@@ -20,6 +20,8 @@ PACKAGES = {
     "source": ("ubuntu-24.04", "Puerto-{}-fuente.zip"),
 }
 SUMS = "SHA256SUMS"
+APPLE = "macos-arm64"
+CROSS = "macos-arm64-cross"
 
 
 def version(tag):
@@ -38,6 +40,9 @@ def uploaded(asset):
 
 
 def jobs(names, assets, target, mode):
+    # The manual Intel recovery produces the same ARM64 asset, never a new name.
+    if target == CROSS:
+        target = APPLE
     if target != "all" and target not in names:
         raise ValueError("Destino desconocido")
     if mode not in ("test", "recover"):
@@ -172,6 +177,26 @@ def publish(release, requested, mode, root=Path("artifacts")):
         raise RuntimeError("Fallaron " + ", ".join(failed))
 
 
+def matrix(rows):
+    return json.dumps({"include": rows}, separators=(",", ":")) if rows else ""
+
+
+def verify_fallback(env):
+    # A hosted job can be cancelled with a started_at timestamp even though
+    # it never acquired a runner. Never hide a failed build, signature or test.
+    path = (f"repos/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"
+            f"/attempts/{env['GITHUB_RUN_ATTEMPT']}/jobs")
+    records = json.loads(gh("api", path))["jobs"]
+    primary = [j for j in records if j["name"] == "Compilar macos-arm64"]
+    if len(primary) != 1:
+        raise RuntimeError("No se identificó el trabajo nativo de este intento")
+    job = primary[0]
+    if (job["conclusion"] not in ("cancelled", "failure") or job["runner_id"]
+            or job["runner_name"] or job["steps"]):
+        raise RuntimeError("El trabajo nativo llegó a ejecutarse. Revisa sus pruebas y registros.")
+    print(f"GitHub no asignó un Mac ARM64 al trabajo {job['id']}. Se usará un Mac Intel.")
+
+
 def main(command):
     env = os.environ
     auto = env["GITHUB_EVENT_NAME"] == "release"
@@ -181,11 +206,17 @@ def main(command):
         release = Release(env["TAG"], env["GITHUB_REPOSITORY"], env.get("EVENT_RELEASE"),
                           env["GITHUB_SHA"] if auto else "")
         rows = jobs(release.names, release.assets, env["TARGET"], env["MODE"])
-        matrix = json.dumps({"include": rows}, separators=(",", ":")) if rows else ""
+        apple = [r for r in rows if r["id"] == APPLE]
+        others = [r for r in rows if r["id"] != APPLE]
         with open(env["GITHUB_OUTPUT"], "a") as output:
-            for name, value in [("sha", release.commit), ("release", release.release_id), ("matrix", matrix)]:
-                print(f"{name}={value}", file=output)
+            print(f"sha={release.commit}", file=output)
+            print(f"release={release.release_id}", file=output)
+            print(f"matrix={matrix(rows)}", file=output)
+            print(f"others={matrix(others)}", file=output)
+            print(f"apple={matrix(apple)}", file=output)
         print("Compilar", [row["id"] for row in rows], "desde", release.commit)
+    elif command == "verify-fallback":
+        verify_fallback(env)
     elif command == "publish":
         if not env["RELEASE_ID"] or not env["SOURCE_SHA"]:
             raise ValueError("Faltan los identificadores de la planificación")

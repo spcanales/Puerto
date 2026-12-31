@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from scripts.release import PACKAGES, SUMS, Release, jobs, main, publish, version
+from scripts.release import PACKAGES, SUMS, Release, jobs, main, publish, verify_fallback, version
 
 
 def asset(data):
@@ -73,6 +73,45 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(mac, {"macos-arm64": ("macos-26", "arm64"),
                                "macos-x86_64": ("macos-15-intel", "x86_64")})
 
+    def test_cross_recovery_is_scoped_and_skips_existing_arm64(self):
+        rows = jobs(self.names, {}, "macos-arm64-cross", "recover")
+        self.assertEqual([row["id"] for row in rows], ["macos-arm64"])
+        present = {"macos-arm64": asset(b"zip")}
+        assets = {self.names[k]: a for k, a in present.items()}
+        self.assertFalse(jobs(self.names, assets, "macos-arm64-cross", "recover"))
+        self.assertEqual(rows, jobs(self.names, assets, "macos-arm64-cross", "test"))
+
+    def test_fallback_requires_an_unassigned_runner_in_this_attempt(self):
+        env = dict(GITHUB_REPOSITORY="example/puerto", GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2")
+        job = dict(id=7, name="Compilar macos-arm64", conclusion="cancelled",
+                   runner_id=0, runner_name="", steps=[])
+        with patch("scripts.release.gh") as api:
+            api.return_value = json.dumps({"jobs": [job]})
+            verify_fallback(env)
+            api.assert_called_once_with("api", "repos/example/puerto/actions/runs/123/attempts/2/jobs")
+            for change in [dict(runner_id=10), dict(runner_name="GitHub Actions"),
+                           dict(steps=[{"conclusion": "failure"}], conclusion="failure"),
+                           dict(conclusion="success"), dict(conclusion=None), dict(name="otro")]:
+                api.return_value = json.dumps({"jobs": [dict(job, **change)]})
+                with self.assertRaises(RuntimeError):
+                    verify_fallback(env)
+
+    def test_publish_before_apple_and_reconcile_on_completion(self):
+        for k in self.names:
+            self.make(k)
+        apple = "macos-arm64"
+        others = [k for k in self.names if k != apple]
+        publish(self.release, others, "recover", self.root)
+        self.assertEqual(self.pending(), [apple])
+        self.assertEqual(len(self.release.remote[SUMS].splitlines()), 6)
+        self.release.writes.clear()
+        publish(self.release, [apple], "recover", self.root)
+        self.assertEqual(self.release.writes, [self.names[apple], SUMS])
+        self.assertEqual(len(self.release.remote[SUMS].splitlines()), 7)
+        self.release.writes.clear()
+        publish(self.release, [apple], "recover", self.root)
+        self.assertFalse(self.release.writes)
+
     def test_partial_failure_and_resume(self):
         for key in self.names:
             if key != "debian-arm64":
@@ -110,6 +149,11 @@ class ReleaseTests(unittest.TestCase):
             values = dict(line.split("=", 1) for line in outputs.read_text().splitlines())
             rows = json.loads(values["matrix"])["include"]
             self.assertEqual(len(rows), 7)
+            arm = json.loads(values["apple"])["include"]
+            others = json.loads(values["others"])["include"]
+            self.assertEqual([r["id"] for r in arm], ["macos-arm64"])
+            self.assertEqual(len(others), 6)
+            self.assertCountEqual(rows, arm + others)
             self.assertEqual(values["sha"], env["GITHUB_SHA"])
             self.assertEqual(values["release"], env["EVENT_RELEASE"])
             for row in rows:
