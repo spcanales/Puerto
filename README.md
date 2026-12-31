@@ -4,7 +4,7 @@
 
 by sp001
 
-Puerto es una terminal para Windows (x64 y ARM64), Debian (amd64 y arm64) y macOS (Apple Silicon). Permite abrir sesiones locales y SSH en pestañas, dividir paneles, transferir archivos por SFTP y guardar contraseñas en el llavero del sistema. Usa Rust, Tauri 2, React, xterm.js, SQLite y un cliente SSH (russh en Windows y OpenSSH en macOS y Debian).
+Puerto es una terminal para Windows (x64 y ARM64), Debian (amd64 y arm64) y macOS (Intel y Apple Silicon). Permite abrir sesiones locales y SSH en pestañas, dividir paneles, transferir archivos por SFTP y guardar contraseñas en el llavero del sistema. Usa Rust, Tauri 2, React, xterm.js, SQLite y un cliente SSH (russh en Windows y OpenSSH en macOS y Debian).
 
 El proyecto toma como base [Electerm](https://github.com/electerm/electerm) y reutiliza sus temas y su importador de marcadores bajo la [licencia MIT de Electerm](licenses/Electerm.txt).
 
@@ -35,20 +35,27 @@ Usa un escritorio gráfico de Debian 12 o posterior. Ejecuta `dpkg --print-archi
 
 | Procesador | Paquete |
 | --- | --- |
-| Intel o AMD de 64 bits (x86-64) | [puerto_0.11.0_amd64.deb](https://github.com/spcanales/Puerto/releases/download/v0.11.0/puerto_0.11.0_amd64.deb) |
-| ARM de 64 bits (AArch64) | [puerto_0.11.0_arm64.deb](https://github.com/spcanales/Puerto/releases/download/v0.11.0/puerto_0.11.0_arm64.deb) |
+| Intel o AMD de 64 bits (x86-64) | [puerto_0.12.0_amd64.deb](https://github.com/spcanales/Puerto/releases/download/v0.12.0/puerto_0.12.0_amd64.deb) |
+| ARM de 64 bits (AArch64) | [puerto_0.12.0_arm64.deb](https://github.com/spcanales/Puerto/releases/download/v0.12.0/puerto_0.12.0_arm64.deb) |
 
 En la carpeta de descarga, instala el paquete con sus dependencias.
 
 ```sh
-sudo apt install "./puerto_0.11.0_$(dpkg --print-architecture).deb"
+sudo apt install "./puerto_0.12.0_$(dpkg --print-architecture).deb"
 ```
 
 Abre **Puerto** en el menú de aplicaciones o ejecuta `puerto` como usuario normal. Para guardar contraseñas necesitas un servicio de secretos de escritorio compatible con Secret Service, como GNOME Keyring. Si no tienes uno, desmarca la casilla de almacenamiento y usa **Guardar y conectar**.
 
 ## Instalación en macOS
 
-Descarga [Puerto para Apple Silicon](https://github.com/spcanales/Puerto/releases/download/v0.10.0/Puerto-0.10.0-macOS-arm64.zip), descomprime el ZIP y mueve Puerto a Aplicaciones.
+Abre el menú Apple y elige **Acerca de este Mac**. Comprueba el chip o procesador y descarga el ZIP correspondiente. Puerto requiere macOS 12 o posterior.
+
+| Procesador | Descarga |
+| --- | --- |
+| Apple Silicon (serie M) | [Puerto para Mac ARM64](https://github.com/spcanales/Puerto/releases/download/v0.12.0/Puerto-0.12.0-macOS-arm64.zip) |
+| Intel de 64 bits | [Puerto para Mac Intel](https://github.com/spcanales/Puerto/releases/download/v0.12.0/Puerto-0.12.0-macOS-x86_64.zip) |
+
+Descomprime el ZIP y mueve **Puerto.app** a **Aplicaciones**. Las dos versiones tienen firma local ad hoc, sin notarización de Apple.
 
 ## Uso
 
@@ -149,6 +156,8 @@ npm run tauri -- build --bundles app --no-sign
 codesign --force --sign - src-tauri/target/release/bundle/macos/Puerto.app
 codesign --verify --deep --strict src-tauri/target/release/bundle/macos/Puerto.app
 ```
+
+Al empaquetar v0.12.0 para Intel, sustituye el texto `Apple Silicon` por `Mac Intel` en `src/panels.jsx` antes de compilar la interfaz. Solo cambia la etiqueta de Preferencias.
 
 El paquete tiene firma local ad hoc. Para desarrollo usa `npm run tauri -- dev`.
 
