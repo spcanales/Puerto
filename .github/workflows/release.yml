@@ -23,7 +23,6 @@ on:
 permissions:
   contents: read
 env:
-  MAC_MODE: native
   TAG: ${{ inputs.tag || github.event.release.tag_name }}
   TARGET: ${{ inputs.target || 'all' }}
   MODE: ${{ inputs.mode || 'recover' }}
@@ -57,7 +56,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.image }}
     timeout-minutes: 60
-    steps: &build_steps
+    steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -82,20 +81,11 @@ jobs:
         working-directory: source
         shell: pwsh
       - if: matrix.id == 'macos-x86_64'
-        run: bash ../scripts/macos-ci.sh ${{ matrix.arch }} "$MAC_MODE"
+        run: bash ../scripts/macos-ci.sh x86_64 native
         working-directory: source
-      - id: arm
-        if: matrix.id == 'macos-arm64'
-        run: python3 ../scripts/arm64_build.py "$MAC_MODE"
-        working-directory: source
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - id: upload
-        name: Guardar paquete ${{ matrix.id }}
-        if: steps.arm.outputs.redundant != 'true'
-        uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.ARM_ARTIFACT || format('puerto-{0}', matrix.id) }}
+          name: puerto-${{ matrix.id }}
           path: source/packages/*
           if-no-files-found: error
           overwrite: true
@@ -103,59 +93,25 @@ jobs:
 
   apple:
     needs: plan
-    if: needs.plan.outputs.apple != '' && inputs.target != 'macos-arm64-cross'
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      uploaded: ${{ steps.upload.outcome == 'success' }}
-    strategy:
-      matrix: ${{ fromJSON(needs.plan.outputs.apple) }}
-    name: Compilar ${{ matrix.id }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    steps: *build_steps
-
-  # Observe the queue in parallel. A dependency on apple would wait for completion.
-  apple_queue:
-    needs: plan
-    if: needs.plan.outputs.apple != '' && inputs.target != 'macos-arm64-cross'
-    name: Vigilar cola de Apple Silicon
+    if: needs.plan.outputs.apple != ''
+    name: Coordinar Apple Silicon
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 90
     permissions:
-      actions: read
       contents: read
+      actions: write
     outputs:
-      backup: ${{ steps.watch.outputs.backup }}
+      run: ${{ steps.result.outputs.run }}
+      artifact: ${{ steps.result.outputs.artifact }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - id: watch
-        run: python3 scripts/release.py watch-apple
+      - id: result
+        run: python3 scripts/arm64_runs.py
         env:
           GH_TOKEN: ${{ github.token }}
-
-  apple_backup:
-    needs: [plan, apple_queue]
-    if: >-
-      !cancelled() && needs.plan.outputs.apple != '' &&
-      (inputs.target == 'macos-arm64-cross' || needs.apple_queue.outputs.backup == 'true')
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      uploaded: ${{ steps.upload.outcome == 'success' }}
-    strategy:
-      matrix: ${{ fromJSON(needs.plan.outputs.apple) }}
-    name: Compilar ARM64 desde Intel
-    runs-on: macos-15-intel
-    timeout-minutes: 60
-    env:
-      MAC_MODE: cross
-      ARM_ARTIFACT: &backup_artifact puerto-macos-arm64-cross
-    steps: *build_steps
+          SOURCE_SHA: ${{ needs.plan.outputs.sha }}
 
   publish:
     needs: [plan, build]
@@ -170,17 +126,17 @@ jobs:
       queue: max
     env:
       MATRIX: ${{ needs.plan.outputs.matrix }}
-    steps: &publish_steps
+    steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         if: env.MATRIX != ''
         with:
-          pattern: ${{ env.ARM_ARTIFACT || 'puerto-*' }}
-          merge-multiple: ${{ env.ARM_ARTIFACT != '' }}
+          pattern: puerto-*
           path: artifacts
-      - run: python3 scripts/release.py publish
+      - &publish_packages
+        run: python3 scripts/release.py publish
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ needs.plan.outputs.release }}
@@ -188,25 +144,22 @@ jobs:
 
   publish_apple:
     needs: [plan, apple]
-    if: "!cancelled() && needs.apple.result == 'success' && needs.apple.outputs.uploaded == 'true'"
+    if: needs.apple.outputs.run != '' && needs.apple.outputs.artifact != ''
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: write
     concurrency: *release_lock
     env:
       MATRIX: ${{ needs.plan.outputs.apple }}
-      ARM_ARTIFACT: puerto-macos-arm64
-    steps: *publish_steps
-
-  # If both uploads finish together, the release lock and recover mode keep one ZIP.
-  publish_apple_backup:
-    needs: [plan, apple_backup]
-    if: "!cancelled() && needs.apple_backup.result == 'success' && needs.apple_backup.outputs.uploaded == 'true'"
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    concurrency: *release_lock
-    env:
-      MATRIX: ${{ needs.plan.outputs.apple }}
-      ARM_ARTIFACT: *backup_artifact
-    steps: *publish_steps
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.apple.outputs.run }}
+          name: ${{ needs.apple.outputs.artifact }}
+          path: artifacts
+      - *publish_packages
