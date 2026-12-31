@@ -2,7 +2,7 @@
 
 by sp001
 
-Puerto es una terminal para macOS en Apple Silicon. Permite abrir sesiones locales y SSH en pestañas, dividir paneles, transferir archivos por SFTP y guardar contraseñas en el Llavero de macOS. Usa Rust, Tauri 2, React, xterm.js, SQLite y OpenSSH.
+Puerto es una terminal para Debian (amd64 y arm64) y macOS (Apple Silicon). Permite abrir sesiones locales y SSH en pestañas, dividir paneles, transferir archivos por SFTP y guardar contraseñas en el llavero del sistema. Usa Rust, Tauri 2, React, xterm.js, SQLite y OpenSSH.
 
 El proyecto toma como base [Electerm](https://github.com/electerm/electerm) y reutiliza sus temas y su importador de marcadores bajo la [licencia MIT de Electerm](licenses/Electerm.txt).
 
@@ -10,13 +10,34 @@ El proyecto toma como base [Electerm](https://github.com/electerm/electerm) y re
 
 *Con ⌘D puedes consultar los servicios y ejecutar pruebas en paralelo. Las capturas usan perfiles y datos de ejemplo.*
 
+## Instalación en Debian
+
+Usa un escritorio gráfico de Debian 12 o posterior. Ejecuta `dpkg --print-architecture` y descarga el paquete correspondiente.
+
+| Procesador | Paquete |
+| --- | --- |
+| Intel o AMD de 64 bits (x86-64) | [puerto_0.11.0_amd64.deb](https://github.com/spcanales/Puerto/releases/download/v0.11.0/puerto_0.11.0_amd64.deb) |
+| ARM de 64 bits (AArch64) | [puerto_0.11.0_arm64.deb](https://github.com/spcanales/Puerto/releases/download/v0.11.0/puerto_0.11.0_arm64.deb) |
+
+En la carpeta de descarga, instala el paquete con sus dependencias.
+
+```sh
+sudo apt install "./puerto_0.11.0_$(dpkg --print-architecture).deb"
+```
+
+Abre **Puerto** en el menú de aplicaciones o ejecuta `puerto` como usuario normal. Para guardar contraseñas necesitas un servicio de secretos de escritorio compatible con Secret Service, como GNOME Keyring. Si no tienes uno, desmarca la casilla de almacenamiento y usa **Guardar y conectar**.
+
 ## Uso
+
+En Linux, la terminal abre `$SHELL` o, en su ausencia, Bash. Los atajos de la aplicación usan **Ctrl+Shift** en lugar de **⌘**. Copia y pega texto con **Ctrl+Shift+C** y **Ctrl+Shift+V**. **Ctrl+C** interrumpe el comando actual. Ajusta la fuente con **Ctrl++**, **Ctrl+−** y **Ctrl+0**. En la lista de archivos usa **Ctrl+C**, **Ctrl+X**, **Ctrl+V** y **Ctrl+A**.
+
+Los siguientes atajos corresponden a macOS.
 
 - **⌘T** abre zsh con tu configuración de inicio. Usa Tab para completar y las flechas para recorrer el historial de la shell.
 - **⌘N** crea un perfil SSH. Admite un host o un alias de `~/.ssh/config`. El puerto y el usuario vacíos usan los valores de OpenSSH. Una clave es opcional. La primera conexión muestra la huella del servidor en la terminal. Compruébala antes de aceptarla.
 - **⌘D** divide la pestaña en dos sesiones independientes. **⌘W** cierra el panel activo. Al cerrar el último se inicia otra terminal local.
 - **⌘F** busca texto. **⌘B** oculta la barra lateral. **⌘,** abre preferencias. **⌘+** y **⌘−** ajustan la fuente.
-- **SFTP** aparece en una sesión SSH. Tras autenticarte, ábrelo para navegar, descargar archivos y carpetas o subirlos desde Finder. Puerto pregunta cómo resolver los nombres repetidos al subir y descargar.
+- **SFTP** aparece en una sesión SSH. Tras autenticarte, ábrelo para navegar, descargar archivos y carpetas o subirlos desde el gestor de archivos. Puerto pregunta cómo resolver los nombres repetidos al subir y descargar.
 - **Túnel local SSH** redirige un puerto de 127.0.0.1 a un destino accesible desde el servidor mientras esté abierta la sesión.
 
 ## Archivos SFTP
@@ -25,9 +46,9 @@ El proyecto toma como base [Electerm](https://github.com/electerm/electerm) y re
 
 - Selecciona archivos y carpetas, elige **Copiar** (⌘C) o **Cortar** (⌘X), abre otra carpeta del mismo explorador y pulsa **Pegar aquí** (⌘V). Cortar deja los originales en su sitio hasta que pegues. El portapapeles pertenece a esa sesión SFTP.
 - Para mover la selección, arrástrala sobre una carpeta o sobre **↑** para subirla un nivel. **Esc** cancela el arrastre. El servidor mueve cada elemento mediante un cambio de ruta y puede rechazar movimientos entre volúmenes.
-- Las copias incluyen archivos ocultos y carpetas vacías y omiten enlaces simbólicos. Puerto usa la extensión SFTP `copy-data` si está disponible. En su ausencia, transfiere los datos por bloques a través del Mac sin guardar una copia local en disco.
+- Las copias incluyen archivos ocultos y carpetas vacías y omiten enlaces simbólicos. Puerto usa la extensión SFTP `copy-data` si está disponible. En su ausencia, transfiere los datos por bloques a través del equipo sin guardar una copia local en disco.
 - Si una carpeta tiene el mismo nombre, elige **Omitir** o **Renombrar**. Al cancelar se conservan los movimientos completados y las partes de la carpeta ya copiadas.
-- Arrastra carpetas y archivos juntos desde Finder al explorador de Puerto. También puedes usar **Subir carpeta** o **Subir archivos**. Revisa la ruta y el recuento antes de confirmar la subida. Se incluyen los archivos ocultos y las carpetas vacías. Se omiten los enlaces simbólicos y los archivos especiales. Las carpetas existentes se combinan sin borrar los demás archivos.
+- Arrastra carpetas y archivos juntos desde el gestor de archivos al explorador de Puerto. También puedes usar **Subir carpeta** o **Subir archivos**. Revisa la ruta y el recuento antes de confirmar la subida. Se incluyen los archivos ocultos y las carpetas vacías. Se omiten los enlaces simbólicos y los archivos especiales. Las carpetas existentes se combinan sin borrar los demás archivos.
 - Si el archivo ya existe, revisa la ruta y ambos tamaños. **Sobrescribir** sustituye el archivo de destino. **Omitir** conserva el existente y continúa con el siguiente. **Renombrar** guarda ambas versiones. Puedes editar el nombre propuesto, por ejemplo `Informe (1).pdf`.
 - **Aplicar a todos** repite la decisión para los siguientes conflictos del mismo lote, incluidas las subcarpetas. Al renombrar, Puerto numera cada copia con un nombre libre. No se aplica a otras transferencias. Si el destino es un enlace, una carpeta o el servidor no admite reemplazo seguro, solo puedes omitir o renombrar.
 - Pulsa **Esc** o cierra la pregunta para seguir navegando. La transferencia espera hasta que pulses **Resolver** en su tarjeta. Puedes cancelarla mientras espera. Puerto excluye la espera del cálculo de velocidad y descuenta los bytes omitidos del total.
@@ -42,7 +63,7 @@ El proyecto toma como base [Electerm](https://github.com/electerm/electerm) y re
 - Usa **…** o clic derecho para abrir el menú de una selección. **Eliminar del servidor…** es permanente. Antes de eliminar carpetas, Puerto cuenta los archivos, las subcarpetas y los enlaces. La confirmación incluye el contenido oculto. Se eliminan los enlaces, sin seguirlos. Puerto vuelve a comprobar el contenido antes de empezar el borrado de cada carpeta. Una desconexión o un error de permisos durante el borrado puede dejar una carpeta parcialmente eliminada.
 - Finaliza las ediciones activas en la sesión antes de renombrar o eliminar un archivo o una carpeta que lo contenga.
 - Abre una copia con **TextEdit**, **Vista Previa** o **Abrir con…**. También puedes hacer doble clic para elegir una aplicación. Guarda en la misma ruta local y espera a ver **Guardado en el servidor** antes de cerrar la conexión. Guardar con otro nombre no actualiza el original.
-- La sincronización y las transferencias siguen activas al cambiar de pestaña. Al pulsar **Finalizar edición** se detiene la sincronización de ese archivo. **Mostrar copia local en Finder** revela el archivo en la caché privada de Puerto. Las copias permanecen en `~/Library/Caches/cl.puerto.terminal/Ediciones/` hasta que se borren o macOS limpie la caché.
+- La sincronización y las transferencias siguen activas al cambiar de pestaña. Al pulsar **Finalizar edición** se detiene la sincronización de ese archivo. **Mostrar copia local en Finder** revela el archivo en la caché privada de Puerto. En macOS, las copias permanecen en `~/Library/Caches/cl.puerto.terminal/Ediciones/` hasta que se borren o se limpie la caché. En Linux, usa **Editar como texto**, **Aplicación predeterminada** o **Abrir con…**. **Mostrar carpeta local** abre la carpeta de la copia en `$XDG_CACHE_HOME/cl.puerto.terminal/Ediciones/` (por defecto, bajo `~/.cache`).
 - Si el contenido remoto cambió, la subida se pausa y se conserva la copia local. Revisa ambas versiones antes de sustituir el archivo. El reemplazo utiliza un archivo temporal en la misma carpeta y requiere permisos de escritura y la extensión SFTP `posix-rename@openssh.com`. Se conservan los permisos básicos del archivo. El propietario, los enlaces duros y las ACL pueden cambiar al reemplazarlo.
 
 ## Cierre de conexiones
@@ -53,7 +74,7 @@ El proyecto toma como base [Electerm](https://github.com/electerm/electerm) y re
 
 ## Contraseña SSH
 
-En **Nueva conexión** o **Editar conexión**, escribe la contraseña SSH y elige **Solo guardar** o **Guardar y conectar**. La casilla **Guardar en el Llavero de macOS** está activada inicialmente. Desmárcala si quieres usar la contraseña una sola vez al conectar.
+En **Nueva conexión** o **Editar conexión**, escribe la contraseña SSH y elige **Solo guardar** o **Guardar y conectar**. La casilla para guardar la contraseña en el llavero del sistema está activada inicialmente. Desmárcala si quieres usar la contraseña una sola vez al conectar.
 
 - Con el campo vacío y sin contraseña guardada, OpenSSH pide las credenciales que necesite en la terminal.
 - Al editar, deja el campo vacío y la casilla marcada para conservar la contraseña. Escribe otra para reemplazarla. Desmarca la casilla y guarda para quitarla.
@@ -65,9 +86,25 @@ En **Nueva conexión** o **Editar conexión**, escribe la contraseña SSH y elig
 
 Importar perfiles acepta un JSON de marcadores de Electerm sin cifrar. Se conservan el nombre, host, usuario, puerto y carpeta de conexiones SSH compatibles. No se importan contraseñas, claves ni comandos de inicio. Revisa el host antes de conectar.
 
-Los perfiles están en `~/Library/Application Support/cl.puerto.terminal/puerto.sqlite3`. La base local contiene metadatos y rutas de claves en claro. OpenSSH usa el agente y las frases de paso disponibles en el llavero de macOS. El historial lo gestiona cada shell. Cerrar una pestaña termina sus sesiones sin pedir confirmación.
+En Linux, los perfiles están en `$XDG_DATA_HOME/cl.puerto.terminal/puerto.sqlite3` (por defecto, bajo `~/.local/share`). En macOS se guardan en `~/Library/Application Support/cl.puerto.terminal/puerto.sqlite3`. La base local contiene metadatos y rutas de claves en claro. OpenSSH usa el agente y las frases de paso disponibles en el llavero de macOS. El historial lo gestiona cada shell. Cerrar una pestaña termina sus sesiones sin pedir confirmación.
 
 ## Compilación local
+
+### Debian 12
+
+Con Rust estable (1.93 o superior), Node.js 22 actualizado y npm, ejecuta en la raíz del proyecto.
+
+```sh
+sudo apt update
+sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libsqlite3-dev libbsd-dev libsecret-tools openssh-client openssh-sftp-server
+npm ci
+npm run tauri -- build --bundles deb -- --locked
+npm test
+```
+
+El paquete aparece en `src-tauri/target/release/bundle/deb/`. Para generar ambas arquitecturas, ejecuta el flujo manual **Puerto para Debian** en GitHub Actions. Cada ejecutor usa Debian 12 en su arquitectura nativa y comprueba la instalación, el arranque de una terminal, el llavero, SSH y SFTP antes de entregar el paquete.
+
+### macOS
 
 En un Mac con las herramientas de Xcode, Node.js 24 y Rust 1.93.1 o compatible, ejecuta estos comandos en la raíz del repositorio.
 

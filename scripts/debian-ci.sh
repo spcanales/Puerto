@@ -30,12 +30,15 @@ if grep -q 'not found' /tmp/puerto-linked.txt; then exit 1; fi
 # Reap orphaned test children even when PID 1 in the CI container is tail.
 rusttests=(cargo test --manifest-path src-tauri/Cargo.toml --locked --release --features custom-protocol)
 tini -s -- "${rusttests[@]}" -- --test-threads=1
-python3 tests/ssh_local.py
-python3 tests/sftp_local.py
-dbus-run-session -- bash -ec '
+# Collect independent integration failures before deciding whether to release.
+failed=0
+timeout 100 python3 tests/ssh_local.py || failed=1
+timeout 100 python3 tests/sftp_local.py || failed=1
+XDG_RUNTIME_DIR="$(mktemp -d)" timeout 90 dbus-run-session -- bash -ec '
   printf %s puerto-ci | gnome-keyring-daemon --unlock --components=secrets
+  gnome-keyring-daemon --start --components=secrets
   cargo test --manifest-path src-tauri/Cargo.toml --locked --release --features custom-protocol keychain_round_trip -- --ignored
-'
+' || failed=1
 # A real, unprivileged WebKit window must create the interactive PTY.
 home=$(mktemp -d)
 chown nobody "$home"
@@ -55,6 +58,7 @@ runuser -u nobody -- env HOME="$home" SHELL=/bin/bash XDG_RUNTIME_DIR="$home" \
   done
   exit 1
 '
+test "$failed" -eq 0
 mkdir -p packages
 cp "$deb" "packages/puerto_${version}_${arch}.deb"
 sha256sum packages/*.deb

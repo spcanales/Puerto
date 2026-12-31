@@ -626,3 +626,11 @@ form[aria-busy='true'] {
   font-size: 10px;
   white-space: nowrap;
 }
+.linux .new {
+  padding-inline: 8px;
+  gap: 5px;
+  font-size: 12px;
+}
+.linux .new kbd {
+  letter-spacing: -0.3px;
+}

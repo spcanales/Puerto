@@ -18,6 +18,7 @@ pub struct Broker {
     endpoint: String,
     control: String,
     listener: UnixListener,
+    executable: PathBuf,
     value: Zeroizing<Vec<u8>>,
 }
 impl Drop for Broker {
@@ -35,7 +36,7 @@ impl Broker {
         let endpoint = format!("{control}.auth");
         let listener = UnixListener::bind(&endpoint).map_err(err)?;
         listener.set_nonblocking(true).map_err(err)?;
-        cmd.env("SSH_ASKPASS", executable);
+        cmd.env("SSH_ASKPASS", &executable);
         cmd.env("SSH_ASKPASS_REQUIRE", "force");
         cmd.env(SOCKET, &endpoint);
         cmd.args([
@@ -45,6 +46,7 @@ impl Broker {
         Ok(Self {
             endpoint,
             listener,
+            executable,
             value,
             control: control.to_owned(),
         })
@@ -58,7 +60,7 @@ impl Broker {
             {
                 match self.listener.accept() {
                     Ok((mut stream, _)) => {
-                        if is_ssh_child(&stream, ssh) {
+                        if is_ssh_child(&stream, ssh, &self.executable) {
                             let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
                             let _ = stream.write_all(&self.value);
                             break;
@@ -74,7 +76,7 @@ impl Broker {
     }
 }
 #[cfg(target_os = "linux")]
-fn is_ssh_child(stream: &UnixStream, ssh: u32) -> bool {
+fn is_ssh_child(stream: &UnixStream, ssh: u32, expected: &Path) -> bool {
     // Authenticate the live peer using kernel credentials and the SSH child's parent.
     let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
     let mut len = size_of::<libc::ucred>() as libc::socklen_t;
@@ -95,7 +97,7 @@ fn is_ssh_child(stream: &UnixStream, ssh: u32) -> bool {
         return false;
     }
     let proc = PathBuf::from(format!("/proc/{}", peer.pid));
-    if fs::read_link(proc.join("exe")).ok() != env::current_exe().ok() {
+    if fs::read_link(proc.join("exe")).as_deref().ok() != Some(expected) {
         return false;
     }
     let Ok(status) = fs::read_to_string(proc.join("status")) else {
@@ -107,7 +109,7 @@ fn is_ssh_child(stream: &UnixStream, ssh: u32) -> bool {
         == Some(ssh)
 }
 #[cfg(target_os = "macos")]
-fn is_ssh_child(stream: &UnixStream, ssh: u32) -> bool {
+fn is_ssh_child(stream: &UnixStream, ssh: u32, _expected: &Path) -> bool {
     let mut peer: libc::pid_t = 0;
     let mut len = size_of::<libc::pid_t>() as libc::socklen_t;
     // Both values are supplied by the macOS kernel, not by the requesting process.
@@ -192,6 +194,17 @@ pub fn handle() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_peer_requires_parent_and_executable() {
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let parent = unsafe { libc::getppid() } as u32;
+        let this = env::current_exe().unwrap();
+        assert!(is_ssh_child(&stream, parent, &this));
+        assert!(!is_ssh_child(&stream, std::process::id(), &this));
+        assert!(!is_ssh_child(&stream, parent, Path::new("/bin/false")));
+    }
+
     #[test]
     fn password_prompts_only() {
         assert!(login_prompt("tester@example.org's password: "));

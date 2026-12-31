@@ -25,6 +25,13 @@ async def shell(process):
     process.exit(0)
 
 
+def listener_port(server):
+    # AsyncSSH on Debian 12 exposes the underlying asyncio.Server sockets.
+    if hasattr(server, "get_port"):
+        return server.get_port()
+    return server.sockets[0].getsockname()[1]
+
+
 def runner():
     output = subprocess.check_output(
         ["cargo", "test", "--locked", "--release", "--features", "custom-protocol",
@@ -53,7 +60,7 @@ async def verify():
             "127.0.0.1", 0, server_factory=Fixture, server_host_keys=[host],
             process_factory=shell, kbdint_auth=False
         ) as server:
-            port = server.get_port()
+            port = listener_port(server)
             known.write_bytes(f"[127.0.0.1]:{port} ".encode() + host.export_public_key())
             env = dict(os.environ, PUERTO_TEST_HOSTS=str(known),
                        PUERTO_TEST_BIN=str(binary), PUERTO_TEST_PORT=str(port))

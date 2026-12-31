@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 
 import asyncssh
-from ssh_local import runner
+from ssh_local import listener_port, runner
 
 
 async def shell(process):
@@ -33,7 +33,7 @@ async def verify(binary):
             authorized_client_keys=str(authorized), process_factory=shell,
             sftp_factory=lambda ch: asyncssh.SFTPServer(ch, chroot=str(storage)),
         ) as server:
-            port = server.get_port()
+            port = listener_port(server)
             known.write_bytes(f"[127.0.0.1]:{port} ".encode() + host.export_public_key())
             master = await asyncio.create_subprocess_exec(
                 "/usr/bin/ssh", "-F", "/dev/null", "-M", "-S", socket, "-tt",
