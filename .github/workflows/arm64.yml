@@ -1,0 +1,62 @@
+name: Puerto · Apple Silicon
+run-name: ARM64 · ${{ inputs.mode }} · ${{ inputs.tag }} · ${{ inputs.parent }}
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Equipo de compilación
+        required: true
+        type: choice
+        options: [native, cross]
+      tag:
+        description: Etiqueta de Puerto
+        required: true
+        type: string
+      source:
+        description: Commit de la etiqueta
+        required: true
+        type: string
+      parent:
+        description: Ejecución e intento de Publicar Puerto
+        required: true
+        type: string
+
+# One Mac per run. The release coordinator cancels just this run by ID.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Compilar ARM64 (${{ inputs.mode }})
+    runs-on: ${{ inputs.mode == 'native' && 'macos-26' || 'macos-15-intel' }}
+    timeout-minutes: 60
+    env:
+      TAG: ${{ inputs.tag }}
+      MAC_MODE: ${{ inputs.mode }}
+      SOURCE_SHA: ${{ inputs.source }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.source }}
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          node ../scripts/release-version.mjs
+          bash ../scripts/macos-ci.sh arm64 "$MAC_MODE"
+        working-directory: source
+        env:
+          PACKAGE: macos-arm64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.mode == 'native' && 'puerto-macos-arm64' || 'puerto-macos-arm64-cross' }}
+          path: source/packages/Puerto-*-macOS-arm64.zip
+          if-no-files-found: error
+          retention-days: 30
